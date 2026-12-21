@@ -130,10 +130,30 @@ export function resolveClientIp({
   return normalizeIp(remoteAddress) || '127.0.0.1'
 }
 
-export function isDashboardAccessAllowed(clientIp, allowlist = []) {
+export function isLocalHostHeader(host = '') {
+  const cleaned = String(host || '').trim().toLowerCase()
+  if (!cleaned) return true
+  const hostOnly = cleaned.startsWith('[')
+    ? cleaned.slice(1, cleaned.indexOf(']') > 0 ? cleaned.indexOf(']') : cleaned.length)
+    : cleaned.split(':')[0]
+  return hostOnly === '127.0.0.1' || hostOnly === 'localhost' || hostOnly === '::1'
+}
+
+export function isDashboardAccessAllowed(clientIp, allowlist = [], options = {}) {
   const normalized = normalizeIp(clientIp)
-  const effective = new Set(['127.0.0.1', '::1', ...allowlist.map((ip) => normalizeIp(ip))])
-  return effective.has(normalized)
+  const isLoopbackIp = normalized === '127.0.0.1' || normalized === '::1'
+
+  // Only allow loopback IPs when Host header is also local (prevents reverse proxies
+  // that omit X-Real-IP / X-Forwarded-For from making every external visitor appear as 127.0.0.1).
+  if (isLoopbackIp) {
+    if (options.host && !isLocalHostHeader(options.host)) {
+      return false
+    }
+    return true
+  }
+
+  const normalizedAllowlist = new Set(allowlist.map((ip) => normalizeIp(ip)))
+  return normalizedAllowlist.has(normalized)
 }
 
 /**

@@ -295,7 +295,10 @@ test('resolveClientIp and isDashboardAccessAllowed resist leftmost X-Forwarded-F
   assert.equal(cfTrusted, '223.19.144.251')
 
   const allowlist = parseAllowlist('223.19.144.251')
-  assert.equal(isDashboardAccessAllowed('::ffff:223.19.144.251', allowlist), true)
-  assert.equal(isDashboardAccessAllowed('127.0.0.1', allowlist), true)
-  assert.equal(isDashboardAccessAllowed('198.51.100.99', allowlist), false)
+  assert.equal(isDashboardAccessAllowed('::ffff:223.19.144.251', allowlist, { host: 'light-shield.singtu.hk' }), true)
+  assert.equal(isDashboardAccessAllowed('127.0.0.1', allowlist, { host: '127.0.0.1:3030' }), true)
+  assert.equal(isDashboardAccessAllowed('127.0.0.1', allowlist, { host: 'localhost:3030' }), true)
+  // Fail-closed: if reverse proxy omits X-Real-IP on a public domain, 127.0.0.1 must NOT bypass allowlist!
+  assert.equal(isDashboardAccessAllowed('127.0.0.1', allowlist, { host: 'light-shield.singtu.hk' }), false)
+  assert.equal(isDashboardAccessAllowed('198.51.100.99', allowlist, { host: 'light-shield.singtu.hk' }), false)
 })

@@ -3,6 +3,7 @@ import { getShieldStore } from '../utils/getStore'
 import { getShieldConfig } from '../utils/runtimeConfig'
 import {
   isDashboardAccessAllowed,
+  isLocalHostHeader,
   parseAllowlist,
   resolveClientIp
 } from '../utils/shieldCore.mjs'
@@ -20,6 +21,7 @@ const DASHBOARD_SAFE_PREFIXES = [
 export default defineEventHandler((event) => {
   const config = getShieldConfig(event)
   const allowlist = parseAllowlist(config.adminAllowlistIps)
+  const host = getRequestHeader(event, 'host') || ''
 
   const ip = resolveClientIp({
     cfConnectingIp: getRequestHeader(event, 'cf-connecting-ip') || '',
@@ -32,14 +34,23 @@ export default defineEventHandler((event) => {
     trustCfConnectingIp: config.trustCfConnectingIp
   })
 
+  // Expose resolved client IP to downstream handlers (e.g. /api/overview diagnostic badge)
+  event.context.shieldClientIp = ip
+
   // Application-level allowlist lock: survives aaPanel Nginx config rewrites!
-  if (config.dashboardAllowlistOnly && !isDashboardAccessAllowed(ip, allowlist)) {
+  if (config.dashboardAllowlistOnly && !isDashboardAccessAllowed(ip, allowlist, { host })) {
     setResponseStatus(event, 403)
+    const missingProxyHeader = (ip === '127.0.0.1' || ip === '::1') && !isLocalHostHeader(host)
     return {
       blocked: true,
       code: 'DASHBOARD_ALLOWLIST_ONLY',
       message: 'Access restricted to Node 0 allowlist IPs.',
-      clientIp: ip
+      clientIp: ip,
+      ...(missingProxyHeader
+        ? {
+            hint: 'Nginx reverse proxy did not forward X-Real-IP / X-Forwarded-For header to Node.'
+          }
+        : {})
     }
   }
 
@@ -51,7 +62,7 @@ export default defineEventHandler((event) => {
     return
   }
 
-  if (isDashboardAccessAllowed(ip, allowlist)) return
+  if (isDashboardAccessAllowed(ip, allowlist, { host })) return
 
   const store = getShieldStore()
   const activeBlock = store.isBlocked(ip)

@@ -19,6 +19,7 @@ export default defineEventHandler((event) => {
       mode: config.difyMode || 'workflow'
     },
     allowlist,
+    clientIp: event.context.shieldClientIp || '',
     dashboardAllowlistOnly: config.dashboardAllowlistOnly,
     defaultTempBlockMinutes: config.tempBlockMinutes,
     nginxSync,
