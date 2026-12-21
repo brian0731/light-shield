@@ -101,7 +101,11 @@ export function generateDualDailyReports(store, options = {}) {
     defenseLines.push('| 來源 IP | 異常次數 | 來源標記 | 目前封鎖狀態 |', '| :--- | :---: | :---: | :--- |')
     for (const [ip, cnt] of topIps) {
       const tag = ipHasTest[ip] ? '**TEST**' : 'PROD'
-      const blocked = state.tempBlocks[ip] ? `暫封中（至 ${state.tempBlocks[ip].expiresAt}）` : '未封鎖 / 待審核'
+      const blocked = state.tempBlocks[ip]
+        ? state.tempBlocks[ip].permanent
+          ? '永久封鎖（可手動解封）'
+          : `暫封中（至 ${state.tempBlocks[ip].expiresAt}）`
+        : '未封鎖 / 待審核'
       defenseLines.push(`| \`${ip}\` | ${cnt} | ${tag} | ${blocked} |`)
     }
   }

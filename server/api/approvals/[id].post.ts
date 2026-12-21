@@ -37,13 +37,19 @@ export default defineEventHandler(async (event) => {
         note: '白名單保護生效：已記錄處置但未封鎖管理員 IP'
       })
     } else {
-      const requestedMinutes = Number(body?.minutes || config.tempBlockMinutes || 30)
+      const isPermanent =
+        Boolean(body?.permanent) ||
+        String(body?.duration || '').toLowerCase() === 'permanent' ||
+        Number(body?.minutes) === -1
+      const requestedMinutes = isPermanent
+        ? -1
+        : Number(body?.minutes || config.tempBlockMinutes || 30)
       blockInfo = store.addTempBlock(
         item.ip,
-        `0 號節點核准暫封：${item.reasonZh}`,
+        `0 號節點核准${isPermanent ? '永久' : '暫'}封：${item.reasonZh}`,
         requestedMinutes,
         'node0-human',
-        { isTest: Boolean(item.isTest) }
+        { isTest: Boolean(item.isTest), permanent: isPermanent }
       )
       store.syncNginxBlocklist({ allowlist })
       store.appendAudit({
@@ -51,8 +57,10 @@ export default defineEventHandler(async (event) => {
         risk: item.severity,
         ruleId: 'node0_approved_block',
         tool: 'node0-dashboard',
-        action: `Temp-block ${item.ip} for ${blockInfo.durationMinutes}m`,
-        outcome: 'BLOCKED_BY_NODE0',
+        action: isPermanent
+          ? `Permanent-block ${item.ip}`
+          : `Temp-block ${item.ip} for ${blockInfo.durationMinutes}m`,
+        outcome: isPermanent ? 'PERMANENT_BLOCK_BY_NODE0' : 'BLOCKED_BY_NODE0',
         node0Approved: true,
         note
       })

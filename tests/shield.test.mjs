@@ -302,3 +302,40 @@ test('resolveClientIp and isDashboardAccessAllowed resist leftmost X-Forwarded-F
   assert.equal(isDashboardAccessAllowed('127.0.0.1', allowlist, { host: 'light-shield.singtu.hk' }), false)
   assert.equal(isDashboardAccessAllowed('198.51.100.99', allowlist, { host: 'light-shield.singtu.hk' }), false)
 })
+
+test('ShieldStore supports permanent manual blocks that survive pruneExpiredBlocks, sync to Nginx, and allow manual unblock', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-shield-perm-'))
+  try {
+    const store = new ShieldStore(tmpDir)
+    const perm = store.addTempBlock('203.0.113.77', '0 號節點手動永久封鎖', -1, 'node0-manual', {
+      isTest: false,
+      permanent: true
+    })
+    assert.equal(perm.permanent, true)
+    assert.equal(perm.expiresAt, null)
+    assert.equal(perm.expiresAtMs, null)
+
+    const timed = store.addTempBlock('203.0.113.78', '0 號節點手動封鎖 1 小時', 60, 'node0-manual', {
+      isTest: false
+    })
+    assert.equal(timed.permanent, false)
+    assert.equal(timed.durationMinutes, 60)
+
+    // Advance far into the future: timed block expires, permanent block MUST remain active
+    const futureMs = Date.now() + 365 * 24 * 60 * 60_000
+    const afterPrune = store.pruneExpiredBlocks(futureMs)
+    assert.ok(afterPrune.tempBlocks['203.0.113.77'])
+    assert.equal(afterPrune.tempBlocks['203.0.113.78'], undefined)
+
+    // Permanent block syncs cleanly to Nginx blocklist
+    const syncRes = store.syncNginxBlocklist({ allowlist: ['127.0.0.1', '::1'], nowMs: futureMs })
+    assert.deepEqual(syncRes.ips, ['203.0.113.77'])
+
+    // Node 0 can still manually unblock permanent blocks at any time (rollback)
+    assert.equal(store.removeTempBlock('203.0.113.77'), true)
+    const syncAfterUnblock = store.syncNginxBlocklist({ allowlist: ['127.0.0.1', '::1'], nowMs: futureMs })
+    assert.equal(syncAfterUnblock.activeProdCount, 0)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

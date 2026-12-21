@@ -132,7 +132,7 @@ export class ShieldStore {
     const state = this.loadState()
     let changed = false
     for (const [ip, info] of Object.entries(state.tempBlocks)) {
-      if (info.expiresAtMs && info.expiresAtMs <= nowMs) {
+      if (!info.permanent && info.expiresAtMs && info.expiresAtMs <= nowMs) {
         state.blockHistory.push({
           ...info,
           ip: info.ip || ip,
@@ -155,9 +155,15 @@ export class ShieldStore {
 
   addTempBlock(ip, reasonZh, minutes = 30, actor = 'shield-auto', extra = {}) {
     const state = this.pruneExpiredBlocks()
+    const isPermanent =
+      Boolean(extra.permanent) ||
+      minutes === 'permanent' ||
+      minutes === Infinity ||
+      Number(minutes) === -1
     const parsedMinutes = Number(minutes)
-    const safeMinutes =
-      Number.isFinite(parsedMinutes) && parsedMinutes > 0
+    const safeMinutes = isPermanent
+      ? null
+      : Number.isFinite(parsedMinutes) && parsedMinutes > 0
         ? Math.min(Math.round(parsedMinutes), 43200)
         : 30
     const isTest =
@@ -165,15 +171,16 @@ export class ShieldStore {
         ? Boolean(extra.isTest)
         : /^\[TEST\]/i.test(String(reasonZh || '').trim()) || /test/i.test(String(actor || ''))
     const nowMs = Date.now()
-    const expiresAtMs = nowMs + safeMinutes * 60_000
+    const expiresAtMs = isPermanent ? null : nowMs + safeMinutes * 60_000
     state.tempBlocks[ip] = {
       ip,
       reasonZh,
       actor,
       isTest,
+      permanent: isPermanent,
       durationMinutes: safeMinutes,
       blockedAt: new Date(nowMs).toISOString(),
-      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresAt: isPermanent ? null : new Date(expiresAtMs).toISOString(),
       expiresAtMs
     }
     this.saveState(state)
