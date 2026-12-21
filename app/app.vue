@@ -382,7 +382,7 @@ onUnmounted(() => {
           </p>
           <p class="muted" v-if="overview.tempBlocks.length === 0">目前沒有暫封中的 IP。</p>
           <div v-for="blk in overview.tempBlocks" :key="blk.ip" class="block-row">
-            <div>
+            <div class="block-info">
               <div class="block-head">
                 <strong><code>{{ blk.ip }}</code></strong>
                 <span class="badge" :class="blk.isTest ? 'muted-badge' : 'bad'">
@@ -395,7 +395,7 @@ onUnmounted(() => {
                 操作者：{{ blk.actor }} · 到期（本機時間）：{{ formatLocalTime(blk.expiresAt) }}
               </div>
             </div>
-            <button class="ghost" :disabled="busy" @click="unblockIp(blk.ip)">一鍵解封</button>
+            <button class="ghost nowrap-btn" :disabled="busy" @click="unblockIp(blk.ip)">一鍵解封</button>
           </div>
 
           <div v-if="overview.blockHistory?.length" class="history-box">
@@ -638,9 +638,17 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   padding: 10px 0;
   border-bottom: 1px solid var(--border);
+}
+.block-info {
+  flex: 1;
+  min-width: 0;
+}
+.nowrap-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .block-head {
   display: flex;
@@ -666,9 +674,13 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 8px;
+  gap: 10px;
   padding: 6px 0;
   border-bottom: 1px solid rgba(42, 55, 71, 0.55);
+}
+.history-row > span {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .badge.muted-badge {
   color: var(--muted);
