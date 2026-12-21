@@ -1,6 +1,7 @@
 <script setup lang="ts">
 const activeMainTab = ref<'control' | 'monitor'>('control')
 const monitorScope = ref<'prod' | 'all'>('prod')
+const activeBlockFilter = ref<'all' | 'manual' | 'permanent'>('all')
 const autoRefreshMonitor = ref(true)
 const hoveredBucketIdx = ref<number | null>(null)
 
@@ -310,6 +311,27 @@ const durationChoices = computed(() => {
   }
   return list
 })
+
+const filteredHudBlocks = computed(() => {
+  const list = (overview.value?.tempBlocks || []).slice().sort((a: any, b: any) => {
+    const aManual = a.actor === 'node0-manual' ? 1 : 0
+    const bManual = b.actor === 'node0-manual' ? 1 : 0
+    if (bManual !== aManual) return bManual - aManual
+    if (Boolean(b.permanent) !== Boolean(a.permanent)) return Number(Boolean(b.permanent)) - Number(Boolean(a.permanent))
+    return String(b.blockedAt || '').localeCompare(String(a.blockedAt || ''))
+  })
+  if (activeBlockFilter.value === 'manual') {
+    return list.filter((b: any) => b.actor === 'node0-manual')
+  }
+  if (activeBlockFilter.value === 'permanent') {
+    return list.filter((b: any) => Boolean(b.permanent))
+  }
+  return list
+})
+
+const manualBlocksCount = computed(() =>
+  (overview.value?.tempBlocks || []).filter((b: any) => b.actor === 'node0-manual').length
+)
 
 const monitorData = computed(() => {
   const m = overview.value?.monitor
@@ -908,6 +930,78 @@ onUnmounted(() => {
                     : `🔒 立即封鎖（${manualDurationPresets.find((p) => p.key === manualBlockForm.duration)?.label}）`
               }}
             </button>
+          </div>
+        </div>
+
+        <!-- Active Blocked IP List right inside the Manual Blocker HUD -->
+        <div class="hud-active-blocks">
+          <div class="hud-section-head" style="margin-bottom: 8px;">
+            <div class="block-head">
+              <strong style="color: #eef7ff; font-size: 0.92rem;">
+                生效中封鎖 IP 清單（共 {{ overview.tempBlocks.length }} 個 · 手動 {{ manualBlocksCount }} · 永久 {{ overview.stats.permanentBlocks || 0 }}）
+              </strong>
+            </div>
+            <div class="seg-group">
+              <button
+                class="seg-btn"
+                :class="{ active: activeBlockFilter === 'all' }"
+                @click="activeBlockFilter = 'all'"
+              >
+                全部 ({{ overview.tempBlocks.length }})
+              </button>
+              <button
+                class="seg-btn"
+                :class="{ active: activeBlockFilter === 'manual' }"
+                @click="activeBlockFilter = 'manual'"
+              >
+                手動封鎖 ({{ manualBlocksCount }})
+              </button>
+              <button
+                class="seg-btn"
+                :class="{ active: activeBlockFilter === 'permanent' }"
+                @click="activeBlockFilter = 'permanent'"
+              >
+                永久封鎖 ({{ overview.stats.permanentBlocks || 0 }})
+              </button>
+            </div>
+          </div>
+
+          <p v-if="filteredHudBlocks.length === 0" class="muted small" style="margin: 6px 0 0;">
+            目前此篩選條件下沒有封鎖中的 IP。
+          </p>
+          <div v-else class="attacker-list">
+            <div v-for="blk in filteredHudBlocks" :key="blk.ip" class="attacker-row">
+              <div class="attacker-info">
+                <div class="block-head">
+                  <strong class="mono ip-glow">{{ blk.ip }}</strong>
+                  <span v-if="blk.actor === 'node0-manual'" class="badge cyan-badge">手動封鎖</span>
+                  <span class="badge" :class="blk.isTest ? 'muted-badge' : 'bad'">
+                    {{ blk.isTest ? 'TEST（不寫入 Nginx）' : 'PROD（全站 Nginx 封鎖）' }}
+                  </span>
+                  <span class="badge" :class="blk.permanent ? 'perm-badge' : 'warn'">
+                    {{ formatRemaining(blk.expiresAtMs, blk.permanent) }}
+                  </span>
+                </div>
+                <div class="small muted">
+                  {{ blk.reasonZh }} · 操作者：{{ blk.actor }} ·
+                  <template v-if="blk.permanent">永不過期</template>
+                  <template v-else>到期：{{ formatLocalTime(blk.expiresAt) }}</template>
+                </div>
+              </div>
+              <div class="attacker-actions">
+                <button
+                  v-if="!blk.permanent && !blk.isTest"
+                  class="hud-btn hud-btn-danger nowrap-btn"
+                  :disabled="manualBusy"
+                  @click="submitManualBlock({ ip: blk.ip, duration: 'permanent', reasonZh: blk.reasonZh || '升級永久封鎖' })"
+                >
+                  ♾️ 升級永久
+                </button>
+                <button class="ghost nowrap-btn" :disabled="busy" @click="unblockIp(blk.ip)">
+                  一鍵解封
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -1755,6 +1849,16 @@ code { color: #a7d4ff; font-family: Consolas, monospace; }
   border-color: #ff4d6d;
   background: rgba(255, 77, 109, 0.24);
   box-shadow: 0 0 14px rgba(255, 77, 109, 0.35);
+}
+.hud-active-blocks {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed rgba(56, 232, 255, 0.25);
+}
+.badge.cyan-badge {
+  color: var(--cyan);
+  border-color: rgba(56, 232, 255, 0.7);
+  background: rgba(56, 232, 255, 0.12);
 }
 .blocker-submit-wrap { display: flex; }
 .hud-action-btn {
