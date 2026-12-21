@@ -179,3 +179,37 @@ test('aaPanel log collector incrementally parses Nginx & SSH threats as PROD wit
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('ShieldStore preserves tempBlocks on corrupt state read and records blockHistory on expiry/unblock', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-shield-store-'))
+  try {
+    const store = new ShieldStore(tmpDir)
+    const blk1 = store.addTempBlock('203.0.113.10', 'SQLi 測試暫封', 1440, 'node0-human')
+    const blk2 = store.addTempBlock('203.0.113.11', '短時暫封', 1, 'shield-layer1-auto')
+    assert.equal(blk1.durationMinutes, 1440)
+    assert.equal(blk2.durationMinutes, 1)
+
+    // Simulate a torn/corrupted state.json write from concurrent sync/IO
+    fs.writeFileSync(store.stateFile, '{ "events": [', 'utf8')
+    const recovered = store.loadState()
+    assert.ok(recovered.tempBlocks['203.0.113.10'])
+    assert.ok(recovered.tempBlocks['203.0.113.11'])
+
+    // Manual unblock archives to blockHistory
+    const removed = store.removeTempBlock('203.0.113.10')
+    assert.equal(removed, true)
+
+    // Expiry archives to blockHistory
+    const afterExpiry = store.pruneExpiredBlocks(blk2.expiresAtMs + 1000)
+    assert.equal(Object.keys(afterExpiry.tempBlocks).length, 0)
+    assert.equal(afterExpiry.blockHistory.length, 2)
+    assert.equal(afterExpiry.blockHistory[0].endReason, 'MANUAL_UNBLOCK')
+    assert.equal(afterExpiry.blockHistory[1].endReason, 'EXPIRED')
+
+    // Invalid minutes safely default to 30
+    const fallbackBlk = store.addTempBlock('203.0.113.12', '無效時長保護', NaN, 'shield-auto')
+    assert.equal(fallbackBlk.durationMinutes, 30)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

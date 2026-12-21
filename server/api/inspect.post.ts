@@ -1,11 +1,12 @@
 import crypto from 'node:crypto'
 import { getShieldStore } from '../utils/getStore'
+import { getShieldConfig } from '../utils/runtimeConfig'
 import { analyzeWithDify } from '../utils/difyClient.mjs'
 import { evaluateLayer1, parseAllowlist } from '../utils/shieldCore.mjs'
 
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
-  const config = useRuntimeConfig(event)
+  const config = getShieldConfig(event)
   const store = getShieldStore()
 
   const allowlist = parseAllowlist(config.adminAllowlistIps)
@@ -68,7 +69,7 @@ export default defineEventHandler(async (event) => {
       ruleId: evaluation.matchedRules[0]?.id || 'auto_block',
       tool: evaluation.isTest ? 'light-shield-test' : 'light-shield',
       action: `${testPrefix}${evaluation.method} ${evaluation.path} from ${evaluation.ip}`,
-      outcome: `AUTO_TEMP_BLOCK_${minutes}M`,
+      outcome: `AUTO_TEMP_BLOCK_${blockInfo.durationMinutes}M`,
       node0Approved: null,
       note: `${testPrefix}${aiAnalysis.provider}`
     })

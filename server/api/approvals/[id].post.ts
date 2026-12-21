@@ -1,5 +1,6 @@
 import { createError, getRouterParam } from 'h3'
 import { getShieldStore } from '../../utils/getStore'
+import { getShieldConfig } from '../../utils/runtimeConfig'
 import { parseAllowlist } from '../../utils/shieldCore.mjs'
 
 export default defineEventHandler(async (event) => {
@@ -12,7 +13,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'decision must be APPROVE or DISMISS' })
   }
 
-  const config = useRuntimeConfig(event)
+  const config = getShieldConfig(event)
   const allowlist = parseAllowlist(config.adminAllowlistIps)
   const store = getShieldStore()
 
@@ -36,14 +37,19 @@ export default defineEventHandler(async (event) => {
         note: '白名單保護生效：已記錄處置但未封鎖管理員 IP'
       })
     } else {
-      const minutes = Number(body?.minutes || config.tempBlockMinutes || 30)
-      blockInfo = store.addTempBlock(item.ip, `0 號節點核准暫封：${item.reasonZh}`, minutes, 'node0-human')
+      const requestedMinutes = Number(body?.minutes || config.tempBlockMinutes || 30)
+      blockInfo = store.addTempBlock(
+        item.ip,
+        `0 號節點核准暫封：${item.reasonZh}`,
+        requestedMinutes,
+        'node0-human'
+      )
       store.appendAudit({
         decision: 'DENY',
         risk: item.severity,
         ruleId: 'node0_approved_block',
         tool: 'node0-dashboard',
-        action: `Temp-block ${item.ip} for ${minutes}m`,
+        action: `Temp-block ${item.ip} for ${blockInfo.durationMinutes}m`,
         outcome: 'BLOCKED_BY_NODE0',
         node0Approved: true,
         note

@@ -1,5 +1,6 @@
 import { getRequestHeader, getRequestIP, setResponseStatus } from 'h3'
 import { getShieldStore } from '../utils/getStore'
+import { getShieldConfig } from '../utils/runtimeConfig'
 import { parseAllowlist } from '../utils/shieldCore.mjs'
 
 const DASHBOARD_SAFE_PREFIXES = [
@@ -21,7 +22,7 @@ export default defineEventHandler((event) => {
     return
   }
 
-  const config = useRuntimeConfig(event)
+  const config = getShieldConfig(event)
   const allowlist = parseAllowlist(config.adminAllowlistIps)
   const forwarded = getRequestHeader(event, 'x-forwarded-for')?.split(',')[0]?.trim()
   const ip = forwarded || getRequestIP(event, { xForwardedFor: true }) || '127.0.0.1'

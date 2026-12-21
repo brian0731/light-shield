@@ -6,6 +6,52 @@ const inspectResult = ref<any>(null)
 const busy = ref(false)
 const reportBusy = ref(false)
 const message = ref('')
+const nowMs = ref(Date.now())
+const approveMinutes = ref(30)
+let clockTimer: ReturnType<typeof setInterval> | null = null
+
+const blockDurationOptions = [
+  { label: '30 分鐘', minutes: 30 },
+  { label: '2 小時', minutes: 120 },
+  { label: '6 小時', minutes: 360 },
+  { label: '24 小時', minutes: 1440 },
+  { label: '7 天', minutes: 10080 }
+]
+
+function formatDurationLabel(minutes: number) {
+  if (!minutes || minutes < 60) return `${minutes || 30} 分鐘`
+  if (minutes % 1440 === 0) return `${minutes / 1440} 天`
+  if (minutes % 60 === 0) return `${minutes / 60} 小時`
+  return `${minutes} 分鐘`
+}
+
+function formatLocalTime(iso?: string) {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString('zh-TW', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  })
+}
+
+function formatRemaining(expiresAtMs?: number) {
+  if (!expiresAtMs) return ''
+  const diffSec = Math.max(0, Math.floor((expiresAtMs - nowMs.value) / 1000))
+  if (diffSec <= 0) return '即將到期'
+  const days = Math.floor(diffSec / 86400)
+  const hours = Math.floor((diffSec % 86400) / 3600)
+  const mins = Math.floor((diffSec % 3600) / 60)
+  const secs = diffSec % 60
+  if (days > 0) return `剩餘 ${days} 天 ${hours} 小時`
+  if (hours > 0) return `剩餘 ${hours} 小時 ${mins} 分`
+  return `剩餘 ${mins} 分 ${secs} 秒`
+}
 
 const form = reactive({
   ip: '198.51.100.77',
@@ -75,6 +121,9 @@ async function refreshAll() {
   ])
   overview.value = ov
   latestReportData.value = rep
+  if (ov?.defaultTempBlockMinutes && !blockDurationOptions.some((o) => o.minutes === approveMinutes.value)) {
+    approveMinutes.value = ov.defaultTempBlockMinutes
+  }
 }
 
 async function runInspect() {
@@ -94,11 +143,15 @@ async function runInspect() {
 async function handleApproval(id: string, decision: 'APPROVE' | 'DISMISS') {
   busy.value = true
   try {
+    const minutes = approveMinutes.value || overview.value?.defaultTempBlockMinutes || 30
     await $fetch(`/api/approvals/${id}`, {
       method: 'POST',
-      body: { decision }
+      body: decision === 'APPROVE' ? { decision, minutes } : { decision }
     })
-    message.value = decision === 'APPROVE' ? '已由 0 號節點核准暫封並寫入審計日誌。' : '已標記為誤報並寫入審計日誌。'
+    message.value =
+      decision === 'APPROVE'
+        ? `已由 0 號節點核准暫封（${formatDurationLabel(minutes)}）並寫入審計日誌。`
+        : '已標記為誤報並寫入審計日誌。'
     await refreshAll()
   } finally {
     busy.value = false
@@ -146,8 +199,30 @@ const pendingApprovals = computed(() =>
   (overview.value?.approvals || []).filter((a: any) => a.status === 'PENDING')
 )
 
-onMounted(() => {
-  refreshAll()
+const durationChoices = computed(() => {
+  const def = Number(overview.value?.defaultTempBlockMinutes || 30)
+  const list = [...blockDurationOptions]
+  if (!list.some((o) => o.minutes === def)) {
+    list.unshift({ label: `預設 (${formatDurationLabel(def)})`, minutes: def })
+  }
+  return list
+})
+
+onMounted(async () => {
+  await refreshAll()
+  if (overview.value?.defaultTempBlockMinutes) {
+    approveMinutes.value = Number(overview.value.defaultTempBlockMinutes)
+  }
+  clockTimer = setInterval(() => {
+    nowMs.value = Date.now()
+  }, 1000)
+})
+
+onUnmounted(() => {
+  if (clockTimer) {
+    clearInterval(clockTimer)
+    clockTimer = null
+  }
 })
 </script>
 
@@ -277,9 +352,14 @@ onMounted(() => {
               <p><strong>Partner：</strong>{{ item.triTransparent?.partner }}</p>
               <p><strong>Environment：</strong>{{ item.triTransparent?.environment }}</p>
             </div>
-            <div class="actions">
+            <div class="actions" style="align-items: center;">
+              <select v-model.number="approveMinutes" class="duration-select" aria-label="暫封時長">
+                <option v-for="opt in durationChoices" :key="opt.minutes" :value="opt.minutes">
+                  暫封 {{ opt.label }}
+                </option>
+              </select>
               <button class="danger" :disabled="busy" @click="handleApproval(item.id, 'APPROVE')">
-                核准暫封 30 分鐘
+                核准暫封（{{ formatDurationLabel(approveMinutes) }}）
               </button>
               <button class="ghost" :disabled="busy" @click="handleApproval(item.id, 'DISMISS')">
                 忽略（標記誤報）
@@ -290,17 +370,38 @@ onMounted(() => {
 
         <div class="card">
           <h2>3. 生效中暫封名單（可隨時一鍵回滾解封）</h2>
-          <p class="muted">
+          <p class="muted small">
             管理員白名單 IP：<code>{{ overview.allowlist.join(', ') }}</code>（永不自動封鎖）
+            <br />
+            自動暫封預設時長：<strong>{{ formatDurationLabel(overview.defaultTempBlockMinutes) }}</strong>（修改 <code>.env</code> 的 <code>TEMP_BLOCK_MINUTES</code> 並重啟即生效）
           </p>
           <p class="muted" v-if="overview.tempBlocks.length === 0">目前沒有暫封中的 IP。</p>
           <div v-for="blk in overview.tempBlocks" :key="blk.ip" class="block-row">
             <div>
-              <strong><code>{{ blk.ip }}</code></strong>
+              <div class="block-head">
+                <strong><code>{{ blk.ip }}</code></strong>
+                <span class="badge warn">{{ formatRemaining(blk.expiresAtMs) }}</span>
+              </div>
               <div class="small muted">{{ blk.reasonZh }}</div>
-              <div class="small muted">操作者：{{ blk.actor }} · 到期：{{ blk.expiresAt }}</div>
+              <div class="small muted">
+                操作者：{{ blk.actor }} · 到期（本機時間）：{{ formatLocalTime(blk.expiresAt) }}
+              </div>
             </div>
             <button class="ghost" :disabled="busy" @click="unblockIp(blk.ip)">一鍵解封</button>
+          </div>
+
+          <div v-if="overview.blockHistory?.length" class="history-box">
+            <h3>近期已到期／已解封紀錄（最新 {{ Math.min(overview.blockHistory.length, 8) }} 筆）</h3>
+            <div v-for="(hist, idx) in overview.blockHistory.slice(0, 8)" :key="`${hist.ip}-${hist.endedAt}-${idx}`" class="history-row">
+              <div>
+                <code>{{ hist.ip }}</code>
+                <span class="badge" :class="hist.endReason === 'MANUAL_UNBLOCK' ? 'ok' : 'muted-badge'" style="margin-left: 6px;">
+                  {{ hist.endReason === 'MANUAL_UNBLOCK' ? '0 號節點解封' : '到期自動解除' }}
+                </span>
+                <div class="small muted">{{ hist.reasonZh }}</div>
+              </div>
+              <span class="small muted">{{ formatLocalTime(hist.endedAt) }}</span>
+            </div>
           </div>
         </div>
       </section>
@@ -532,6 +633,38 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   gap: 10px;
   padding: 10px 0;
   border-bottom: 1px solid var(--border);
+}
+.block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.duration-select {
+  padding: 5px 8px;
+  font-size: 0.84rem;
+}
+.history-box {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.history-box h3 {
+  margin: 0 0 8px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.history-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(42, 55, 71, 0.55);
+}
+.badge.muted-badge {
+  color: var(--muted);
+  border-color: var(--border);
 }
 .tabs { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .tabs button {

@@ -1,9 +1,10 @@
 import { createError, getRequestHeader } from 'h3'
 import { getShieldStore } from '../../utils/getStore'
+import { getShieldConfig } from '../../utils/runtimeConfig'
 import { generateDualDailyReports } from '../../utils/reportBuilder.mjs'
 
 export default defineEventHandler(async (event) => {
-  const config = useRuntimeConfig(event)
+  const config = getShieldConfig(event)
   const suppliedSecret = getRequestHeader(event, 'x-cron-secret')
 
   // If invoked via external cron with x-cron-secret header, verify it strictly

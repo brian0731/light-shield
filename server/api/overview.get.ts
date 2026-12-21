@@ -1,8 +1,9 @@
 import { getShieldStore } from '../utils/getStore'
+import { getShieldConfig } from '../utils/runtimeConfig'
 import { parseAllowlist } from '../utils/shieldCore.mjs'
 
 export default defineEventHandler((event) => {
-  const config = useRuntimeConfig(event)
+  const config = getShieldConfig(event)
   const store = getShieldStore()
   const state = store.pruneExpiredBlocks()
   const auditIntegrity = store.verifyAuditLog()
@@ -16,6 +17,7 @@ export default defineEventHandler((event) => {
       mode: config.difyMode || 'workflow'
     },
     allowlist: parseAllowlist(config.adminAllowlistIps),
+    defaultTempBlockMinutes: config.tempBlockMinutes,
     stats: {
       totalEvents: events.length,
       autoBlocked: events.filter((e: any) => e.hybridAction === 'AUTO_TEMP_BLOCK').length,
@@ -26,6 +28,7 @@ export default defineEventHandler((event) => {
     },
     auditIntegrity,
     tempBlocks: Object.values(state.tempBlocks),
+    blockHistory: (state.blockHistory || []).slice().reverse().slice(0, 20),
     approvals: state.approvals.slice().reverse(),
     recentEvents: events.slice(-25).reverse(),
     recentAudit,

@@ -31,39 +31,91 @@ export class ShieldStore {
     this.stateFile = path.join(this.dataDir, 'state.json')
     this.auditFile = path.join(this.dataDir, 'audit.jsonl')
     this.reportsDir = path.join(this.dataDir, 'reports')
+    this._lastGoodState = null
     ensureDir(this.dataDir)
     ensureDir(this.reportsDir)
   }
 
+  _emptyState() {
+    return {
+      events: [],
+      tempBlocks: {},
+      blockHistory: [],
+      approvals: []
+    }
+  }
+
+  _cloneState(state) {
+    return JSON.parse(JSON.stringify(state))
+  }
+
+  _normalizeState(parsed) {
+    return {
+      events: Array.isArray(parsed?.events) ? parsed.events : [],
+      tempBlocks:
+        parsed?.tempBlocks && typeof parsed.tempBlocks === 'object' && !Array.isArray(parsed.tempBlocks)
+          ? parsed.tempBlocks
+          : {},
+      blockHistory: Array.isArray(parsed?.blockHistory) ? parsed.blockHistory : [],
+      approvals: Array.isArray(parsed?.approvals) ? parsed.approvals : []
+    }
+  }
+
   loadState() {
     if (!fs.existsSync(this.stateFile)) {
-      return {
-        events: [],
-        tempBlocks: {},
-        approvals: []
-      }
+      return this._lastGoodState ? this._cloneState(this._lastGoodState) : this._emptyState()
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.stateFile, 'utf8'))
-      return {
-        events: Array.isArray(parsed.events) ? parsed.events : [],
-        tempBlocks: parsed.tempBlocks && typeof parsed.tempBlocks === 'object' ? parsed.tempBlocks : {},
-        approvals: Array.isArray(parsed.approvals) ? parsed.approvals : []
-      }
+      const raw = fs.readFileSync(this.stateFile, 'utf8')
+      const parsed = JSON.parse(raw)
+      const normalized = this._normalizeState(parsed)
+      this._lastGoodState = this._cloneState(normalized)
+      return normalized
     } catch {
-      return { events: [], tempBlocks: {}, approvals: [] }
+      // Never silently wipe active tempBlocks when a concurrent read/sync hits a partial file.
+      if (this._lastGoodState) {
+        return this._cloneState(this._lastGoodState)
+      }
+      try {
+        const backupPath = path.join(this.dataDir, `state.corrupt-${Date.now()}.json`)
+        fs.copyFileSync(this.stateFile, backupPath)
+      } catch {
+        // Ignore backup failure if file disappeared mid-read
+      }
+      return this._emptyState()
     }
   }
 
   saveState(state) {
     ensureDir(this.dataDir)
-    // Keep latest 500 events and 200 approvals to bound disk usage cleanly
+    // Keep bounded history to limit disk usage cleanly
+    const normalized = this._normalizeState(state)
     const trimmed = {
-      events: state.events.slice(-500),
-      tempBlocks: state.tempBlocks,
-      approvals: state.approvals.slice(-200)
+      events: normalized.events.slice(-500),
+      tempBlocks: normalized.tempBlocks,
+      blockHistory: normalized.blockHistory.slice(-100),
+      approvals: normalized.approvals.slice(-200)
     }
-    fs.writeFileSync(this.stateFile, JSON.stringify(trimmed, null, 2), 'utf8')
+    const serialized = JSON.stringify(trimmed, null, 2)
+    const tmpFile = `${this.stateFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+    try {
+      fs.writeFileSync(tmpFile, serialized, 'utf8')
+      try {
+        fs.renameSync(tmpFile, this.stateFile)
+      } catch {
+        // Fallback for Windows/OneDrive transient rename locks
+        fs.writeFileSync(this.stateFile, serialized, 'utf8')
+      }
+    } finally {
+      if (fs.existsSync(tmpFile)) {
+        try {
+          fs.unlinkSync(tmpFile)
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+    this._lastGoodState = this._cloneState(trimmed)
   }
 
   pruneExpiredBlocks(nowMs = Date.now()) {
@@ -71,6 +123,13 @@ export class ShieldStore {
     let changed = false
     for (const [ip, info] of Object.entries(state.tempBlocks)) {
       if (info.expiresAtMs && info.expiresAtMs <= nowMs) {
+        state.blockHistory.push({
+          ...info,
+          ip: info.ip || ip,
+          endedAt: new Date(nowMs).toISOString(),
+          endReason: 'EXPIRED',
+          endedBy: 'system-expiry'
+        })
         delete state.tempBlocks[ip]
         changed = true
       }
@@ -86,12 +145,18 @@ export class ShieldStore {
 
   addTempBlock(ip, reasonZh, minutes = 30, actor = 'shield-auto') {
     const state = this.pruneExpiredBlocks()
+    const parsedMinutes = Number(minutes)
+    const safeMinutes =
+      Number.isFinite(parsedMinutes) && parsedMinutes > 0
+        ? Math.min(Math.round(parsedMinutes), 43200)
+        : 30
     const nowMs = Date.now()
-    const expiresAtMs = nowMs + minutes * 60_000
+    const expiresAtMs = nowMs + safeMinutes * 60_000
     state.tempBlocks[ip] = {
       ip,
       reasonZh,
       actor,
+      durationMinutes: safeMinutes,
       blockedAt: new Date(nowMs).toISOString(),
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs
@@ -100,11 +165,21 @@ export class ShieldStore {
     return state.tempBlocks[ip]
   }
 
-  removeTempBlock(ip) {
+  removeTempBlock(ip, endedBy = 'node0-human') {
     const state = this.loadState()
-    const existed = Boolean(state.tempBlocks[ip])
-    delete state.tempBlocks[ip]
-    this.saveState(state)
+    const existing = state.tempBlocks[ip]
+    const existed = Boolean(existing)
+    if (existed) {
+      state.blockHistory.push({
+        ...existing,
+        ip: existing.ip || ip,
+        endedAt: new Date().toISOString(),
+        endReason: 'MANUAL_UNBLOCK',
+        endedBy
+      })
+      delete state.tempBlocks[ip]
+      this.saveState(state)
+    }
     return existed
   }
 
