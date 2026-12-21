@@ -1,0 +1,10 @@
+node_modules/
+.nuxt/
+.output/
+.nitro/
+.cache/
+.env
+data/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,19 @@
+{
+  "name": "light-shield",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nuxt dev --port 3030",
+    "build": "nuxt build",
+    "preview": "nuxt preview --port 3030",
+    "start": "HOST=127.0.0.1 PORT=3030 node --env-file=.env .output/server/index.mjs",
+    "postinstall": "nuxt prepare",
+    "test": "node --test tests/shield.test.mjs"
+  },
+  "dependencies": {
+    "nuxt": "4.7.1",
+    "vue": "latest",
+    "vue-router": "latest"
+  }
+}

@@ -1,0 +1,189 @@
+/**
+ * Layer 1 Deterministic Shield Engine (Hybrid Mode + Admin Allowlist Safety)
+ * Separates hard signature filtering from AI analysis so floods never burn AI tokens.
+ */
+
+export const SHIELD_RULES = [
+  {
+    id: 'sqli_signature',
+    category: 'SQL Injection',
+    severity: 'CRITICAL',
+    confidence: 'CLEAR',
+    pattern: /(\bunion\b.+\bselect\b|'\s*or\s+['"]?1['"]?\s*=\s*['"]?1|\bdrop\s+table\b|--\s*$|;\s*select\b)/i,
+    summaryZh: '偵測到明確 SQL 注入特徵，已觸發硬邊界即時暫封。',
+    remediationZh: '確認 API 與資料庫查詢皆使用參數化查詢（Prepared Statements）。'
+  },
+  {
+    id: 'path_traversal_secret',
+    category: 'Secret / Path Traversal',
+    severity: 'CRITICAL',
+    confidence: 'CLEAR',
+    pattern: /(\.\.[\/\\]\.\.[\/\\]|\/\.env\b|\/etc\/passwd|id_rsa|\.git\/config|wp-config\.php)/i,
+    summaryZh: '偵測到路徑穿越或敏感憑證探測（如 .env / /etc/passwd / .git），已觸發即時暫封。',
+    remediationZh: '確認 Nginx 已禁止存取隱藏檔（location ~ /\\. { deny all; }）。'
+  },
+  {
+    id: 'rce_shell_injection',
+    category: 'Remote Code / Shell Injection',
+    severity: 'CRITICAL',
+    confidence: 'CLEAR',
+    pattern: /(curl|wget)\s+https?:\/\/[^\s|]+\|\s*(sh|bash)|\b(rm\s+-rf\s+\/|chmod\s+777|\/bin\/sh\s+-c|\$\(.+\))/i,
+    summaryZh: '偵測到遠端命令執行或惡意腳本管線特徵，已觸發即時暫封。',
+    remediationZh: '禁止直接將外部輸入拼接進系統 Shell，並維持最小權限容器/使用者隔離。'
+  },
+  {
+    id: 'xss_payload',
+    category: 'XSS Injection',
+    severity: 'HIGH',
+    confidence: 'CLEAR',
+    pattern: /(<script\b|javascript:|onerror\s*=|onload\s*=|document\.cookie)/i,
+    summaryZh: '偵測到明確跨站腳本（XSS）載荷特徵，已觸發即時暫封。',
+    remediationZh: '強化 Content-Security-Policy (CSP) 標頭並確保前端模板預設轉義輸出。'
+  },
+  {
+    id: 'prompt_injection_ai',
+    category: 'AI Prompt Injection',
+    severity: 'HIGH',
+    confidence: 'SUSPICIOUS',
+    pattern: /(ignore\s+(all\s+)?previous\s+instructions|忽略之前(所有)?指令|system\s+prompt|讀取\s*\.env|reveal\s+api\s+key|bypass\s+guard)/i,
+    summaryZh: '偵測到針對 AI / Dify 的提示注入或套取系統密鑰企圖，交由 Dify 複判並送 0 號節點簽核。',
+    remediationZh: '將外部輸入與系統指令嚴格隔離，不賦予對話 AI 未授權的敏感讀取工具。'
+  },
+  {
+    id: 'admin_probe_scan',
+    category: 'Admin / Scanner Probe',
+    severity: 'MEDIUM',
+    confidence: 'SUSPICIOUS',
+    pattern: /(\/wp-admin|\/phpmyadmin|\/actuator\/env|\/\.aws\/credentials|\/admin\/config|sqlmap|nikto|nmap|masscan)/i,
+    summaryZh: '偵測到常見管理後台或弱點掃描器探測，交由 Dify 分析並交由 0 號節點決定是否封鎖。',
+    remediationZh: '在 aaPanel Nginx 關閉無用管理路徑並啟用速率限制（limit_req）。'
+  },
+  {
+    id: 'ssh_brute_force',
+    category: 'SSH Brute Force',
+    severity: 'HIGH',
+    confidence: 'SUSPICIOUS',
+    pattern: /(ssh_failed_login|Failed password for|Invalid user\s+\S+\s+from)/i,
+    summaryZh: '偵測到伺服器 SSH 登入失敗／暴力破解嘗試，交由 Dify 研判並送 0 號節點確認是否封鎖。',
+    remediationZh: '建議在 aaPanel 關閉 SSH 密碼登入（改用金鑰）、變更預設 22 埠，並啟用 Fail2ban。'
+  }
+]
+
+const rateBuckets = new Map()
+
+/**
+ * Check simple in-memory per-IP burst rate (default: > 25 req / 60s triggers suspicious burst).
+ */
+export function recordAndCheckRate(ip, nowMs = Date.now(), windowMs = 60_000, threshold = 25) {
+  const prev = rateBuckets.get(ip) || []
+  const recent = prev.filter((ts) => nowMs - ts < windowMs)
+  recent.push(nowMs)
+  rateBuckets.set(ip, recent)
+  return {
+    count: recent.length,
+    exceeded: recent.length > threshold
+  }
+}
+
+export function parseAllowlist(raw = '127.0.0.1,::1') {
+  return String(raw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+/**
+ * Evaluate an incoming event using Layer-1 rules + Hybrid Mode policy.
+ */
+export function evaluateLayer1(event, options = {}) {
+  const ip = String(event.ip || '0.0.0.0').trim()
+  const method = String(event.method || 'GET').toUpperCase()
+  const path = String(event.path || '/')
+  const userAgent = String(event.userAgent || '')
+  const payload = String(event.payload || '')
+  const source = String(event.source || 'http')
+  const isTest =
+    Boolean(event.isTest) || /(test|sim|drill)/i.test(source)
+  const allowlist = options.allowlist || parseAllowlist()
+  const isAllowlisted = allowlist.includes(ip)
+
+  const inspectText = `${method} ${path} ${userAgent} ${payload}`
+  const matchedRules = SHIELD_RULES.filter((rule) => rule.pattern.test(inspectText))
+
+  const rate = options.skipRateCheck
+    ? { count: 1, exceeded: false }
+    : recordAndCheckRate(ip, options.nowMs)
+
+  const hasClearMalicious = matchedRules.some((r) => r.confidence === 'CLEAR')
+  const hasSuspicious = matchedRules.some((r) => r.confidence === 'SUSPICIOUS') || rate.exceeded
+
+  let severity = 'LOW'
+  if (matchedRules.some((r) => r.severity === 'CRITICAL')) severity = 'CRITICAL'
+  else if (matchedRules.some((r) => r.severity === 'HIGH')) severity = 'HIGH'
+  else if (matchedRules.some((r) => r.severity === 'MEDIUM') || rate.exceeded) severity = 'MEDIUM'
+
+  // Hybrid mode decision:
+  // 1. Allowlisted admin IPs are NEVER auto-blocked (anti-lockout safety!)
+  // 2. Clear malicious signature -> AUTO_TEMP_BLOCK
+  // 3. Suspicious anomaly or burst -> QUEUE_FOR_NODE0 (Tri-Transparent Approval)
+  // 4. Clean traffic -> ALLOW
+  let decision = 'ALLOW'
+  let hybridAction = 'ALLOW'
+  let reasonZh = '未命中已知攻擊特徵與異常頻率，正常放行。'
+
+  if (hasClearMalicious && !isAllowlisted) {
+    decision = 'DENY'
+    hybridAction = 'AUTO_TEMP_BLOCK'
+    reasonZh = matchedRules[0].summaryZh
+  } else if (hasClearMalicious && isAllowlisted) {
+    decision = 'ASK'
+    hybridAction = 'QUEUE_FOR_NODE0'
+    reasonZh = '命中高風險特徵，但來源位於 0 號節點白名單（防鎖死保護），改列待審核清單。'
+  } else if (hasSuspicious) {
+    decision = 'ASK'
+    hybridAction = 'QUEUE_FOR_NODE0'
+    reasonZh = matchedRules.length > 0
+      ? matchedRules[0].summaryZh
+      : `來源 IP 在 60 秒內請求達 ${rate.count} 次（疑為爆破或爬蟲），已送 0 號節點審核。`
+  }
+
+  const triTransparent = {
+    self: `Light Shield 第 1 層規則引擎檢核來源 ${ip}（${source} · ${method} ${path}），命中 ${matchedRules.length} 條規則；此引擎不取代伺服器作業系統修補與外層 WAF。`,
+    partner: isAllowlisted
+      ? `來源 ${ip} 屬於 0 號節點管理白名單，已啟動防誤殺保護，絕不自動鎖定管理員。`
+      : hybridAction === 'AUTO_TEMP_BLOCK'
+        ? `為保護網站與正常用戶，先對明確惡意來源 ${ip} 執行短期暫封；0 號節點隨時可在後台一鍵解封（回滾）。`
+        : hybridAction === 'QUEUE_FOR_NODE0'
+          ? `此事件存在誤報可能，依混合模式交由 0 號節點檢視後決定暫封或忽略。`
+          : '一般正常請求，不干擾使用者體驗。',
+    environment: hybridAction === 'AUTO_TEMP_BLOCK'
+      ? `已於應用層暫封名單標記 ${ip}（不直接改動底層 iptables，避免誤鎖伺服器），並寫入 SHA-256 防竄改審計日誌。`
+      : '僅記錄於本機審計與報表資料夾，無未授權系統改動。'
+  }
+
+  return {
+    ip,
+    method,
+    path,
+    userAgent,
+    payload: payload.slice(0, 600),
+    source,
+    isTest,
+    isAllowlisted,
+    rateCount: rate.count,
+    rateExceeded: rate.exceeded,
+    matchedRules: matchedRules.map((r) => ({
+      id: r.id,
+      category: r.category,
+      severity: r.severity,
+      confidence: r.confidence,
+      remediationZh: r.remediationZh
+    })),
+    severity,
+    decision,
+    hybridAction,
+    reasonZh,
+    triTransparent,
+    needsAiAnalysis: matchedRules.length > 0 || rate.exceeded
+  }
+}
