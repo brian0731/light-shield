@@ -236,6 +236,9 @@ onUnmounted(() => {
         </p>
       </div>
       <div class="badges" v-if="overview">
+        <span class="badge" :class="overview.dashboardAllowlistOnly ? 'ok' : 'warn'">
+          白名單獨佔鎖：{{ overview.dashboardAllowlistOnly ? '已開啟' : '未開啟' }}
+        </span>
         <span class="badge" :class="overview.auditIntegrity.valid ? 'ok' : 'bad'">
           SHA-256 日誌：{{ overview.auditIntegrity.valid ? '完整' : '異常' }} ({{ overview.auditIntegrity.entries }} 筆)
         </span>

@@ -8,15 +8,28 @@ function parsePositiveMinutes(value: unknown, fallback = 30): number {
   return fallback
 }
 
+function parseBooleanFlag(value: unknown, fallback = false): boolean {
+  if (typeof value === 'boolean') return value
+  if (value === undefined || value === null || value === '') return fallback
+  const normalized = String(value).trim().toLowerCase()
+  if (['true', '1', 'yes', 'on'].includes(normalized)) return true
+  if (['false', '0', 'no', 'off'].includes(normalized)) return false
+  return fallback
+}
+
 /**
  * Resolve Light Shield runtime config with live process.env priority.
- * Prevents production builds from ignoring .env edits (such as TEMP_BLOCK_MINUTES)
- * when users edit .env and restart without running `npm run build` again.
+ * Prevents production builds from ignoring .env edits (such as TEMP_BLOCK_MINUTES
+ * or DASHBOARD_ALLOWLIST_ONLY) when users edit .env and restart without rebuilding.
  */
 export function getShieldConfig(event?: H3Event) {
   const rc = event ? useRuntimeConfig(event) : useRuntimeConfig()
 
   const envBlockMinutes = process.env.TEMP_BLOCK_MINUTES ?? process.env.NUXT_TEMP_BLOCK_MINUTES
+  const envAllowlistOnly =
+    process.env.DASHBOARD_ALLOWLIST_ONLY ?? process.env.NUXT_DASHBOARD_ALLOWLIST_ONLY
+  const envTrustCf =
+    process.env.TRUST_CF_CONNECTING_IP ?? process.env.NUXT_TRUST_CF_CONNECTING_IP
 
   return {
     difyApiUrl: process.env.DIFY_API_URL || String(rc.difyApiUrl || ''),
@@ -28,6 +41,16 @@ export function getShieldConfig(event?: H3Event) {
     tempBlockMinutes: parsePositiveMinutes(
       envBlockMinutes !== undefined && envBlockMinutes !== '' ? envBlockMinutes : rc.tempBlockMinutes,
       30
+    ),
+    dashboardAllowlistOnly: parseBooleanFlag(
+      envAllowlistOnly !== undefined && envAllowlistOnly !== ''
+        ? envAllowlistOnly
+        : rc.dashboardAllowlistOnly,
+      false
+    ),
+    trustCfConnectingIp: parseBooleanFlag(
+      envTrustCf !== undefined && envTrustCf !== '' ? envTrustCf : rc.trustCfConnectingIp,
+      false
     )
   }
 }

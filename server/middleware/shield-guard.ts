@@ -1,7 +1,11 @@
 import { getRequestHeader, getRequestIP, setResponseStatus } from 'h3'
 import { getShieldStore } from '../utils/getStore'
 import { getShieldConfig } from '../utils/runtimeConfig'
-import { parseAllowlist } from '../utils/shieldCore.mjs'
+import {
+  isDashboardAccessAllowed,
+  parseAllowlist,
+  resolveClientIp
+} from '../utils/shieldCore.mjs'
 
 const DASHBOARD_SAFE_PREFIXES = [
   '/',
@@ -14,6 +18,31 @@ const DASHBOARD_SAFE_PREFIXES = [
 ]
 
 export default defineEventHandler((event) => {
+  const config = getShieldConfig(event)
+  const allowlist = parseAllowlist(config.adminAllowlistIps)
+
+  const ip = resolveClientIp({
+    cfConnectingIp: getRequestHeader(event, 'cf-connecting-ip') || '',
+    xRealIp: getRequestHeader(event, 'x-real-ip') || '',
+    xForwardedFor: getRequestHeader(event, 'x-forwarded-for') || '',
+    remoteAddress:
+      getRequestIP(event, { xForwardedFor: false }) ||
+      event.node.req.socket?.remoteAddress ||
+      '127.0.0.1',
+    trustCfConnectingIp: config.trustCfConnectingIp
+  })
+
+  // Application-level allowlist lock: survives aaPanel Nginx config rewrites!
+  if (config.dashboardAllowlistOnly && !isDashboardAccessAllowed(ip, allowlist)) {
+    setResponseStatus(event, 403)
+    return {
+      blocked: true,
+      code: 'DASHBOARD_ALLOWLIST_ONLY',
+      message: 'Access restricted to Node 0 allowlist IPs.',
+      clientIp: ip
+    }
+  }
+
   const url = event.node.req.url || '/'
   if (
     url === '/' ||
@@ -22,12 +51,7 @@ export default defineEventHandler((event) => {
     return
   }
 
-  const config = getShieldConfig(event)
-  const allowlist = parseAllowlist(config.adminAllowlistIps)
-  const forwarded = getRequestHeader(event, 'x-forwarded-for')?.split(',')[0]?.trim()
-  const ip = forwarded || getRequestIP(event, { xForwardedFor: true }) || '127.0.0.1'
-
-  if (allowlist.includes(ip)) return
+  if (isDashboardAccessAllowed(ip, allowlist)) return
 
   const store = getShieldStore()
   const activeBlock = store.isBlocked(ip)

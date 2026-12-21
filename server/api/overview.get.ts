@@ -19,6 +19,7 @@ export default defineEventHandler((event) => {
       mode: config.difyMode || 'workflow'
     },
     allowlist,
+    dashboardAllowlistOnly: config.dashboardAllowlistOnly,
     defaultTempBlockMinutes: config.tempBlockMinutes,
     nginxSync,
     stats: {

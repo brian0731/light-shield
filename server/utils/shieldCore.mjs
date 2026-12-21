@@ -85,11 +85,55 @@ export function recordAndCheckRate(ip, nowMs = Date.now(), windowMs = 60_000, th
   }
 }
 
+export function normalizeIp(raw = '') {
+  return String(raw || '')
+    .trim()
+    .replace(/^::ffff:/i, '')
+}
+
 export function parseAllowlist(raw = '127.0.0.1,::1') {
   return String(raw)
     .split(',')
-    .map((s) => s.trim())
+    .map((s) => normalizeIp(s))
     .filter(Boolean)
+}
+
+/**
+ * Safely resolve client IP behind aaPanel Nginx without falling for leftmost X-Forwarded-For spoofing.
+ * - Prefers CF-Connecting-IP only when explicitly opted-in via TRUST_CF_CONNECTING_IP=true
+ * - Otherwise prefers X-Real-IP (overwritten by Nginx `$remote_addr`)
+ * - Otherwise uses the RIGHTMOST entry of X-Forwarded-For (appended by Nginx `$proxy_add_x_forwarded_for`)
+ * - Falls back to direct socket remoteAddress (e.g. local aaPanel Cron calling 127.0.0.1:3030)
+ */
+export function resolveClientIp({
+  cfConnectingIp = '',
+  xRealIp = '',
+  xForwardedFor = '',
+  remoteAddress = '',
+  trustCfConnectingIp = false
+} = {}) {
+  if (trustCfConnectingIp && cfConnectingIp) {
+    const cfIp = normalizeIp(cfConnectingIp)
+    if (cfIp) return cfIp
+  }
+  if (xRealIp) {
+    const realIp = normalizeIp(xRealIp)
+    if (realIp) return realIp
+  }
+  if (xForwardedFor) {
+    const parts = String(xForwardedFor)
+      .split(',')
+      .map((s) => normalizeIp(s))
+      .filter(Boolean)
+    if (parts.length > 0) return parts[parts.length - 1]
+  }
+  return normalizeIp(remoteAddress) || '127.0.0.1'
+}
+
+export function isDashboardAccessAllowed(clientIp, allowlist = []) {
+  const normalized = normalizeIp(clientIp)
+  const effective = new Set(['127.0.0.1', '::1', ...allowlist.map((ip) => normalizeIp(ip))])
+  return effective.has(normalized)
 }
 
 /**

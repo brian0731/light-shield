@@ -7,7 +7,13 @@ import test from 'node:test'
 import { ShieldStore } from '../server/utils/auditStore.mjs'
 import { analyzeWithDify } from '../server/utils/difyClient.mjs'
 import { generateDualDailyReports } from '../server/utils/reportBuilder.mjs'
-import { evaluateLayer1, parseAllowlist } from '../server/utils/shieldCore.mjs'
+import {
+  evaluateLayer1,
+  isDashboardAccessAllowed,
+  normalizeIp,
+  parseAllowlist,
+  resolveClientIp
+} from '../server/utils/shieldCore.mjs'
 import { collectEventsFromFiles } from '../deploy/aapanel-log-collector.mjs'
 
 test('Layer 1 auto-temp-blocks clear SQLi/secret scan and protects admin allowlist', () => {
@@ -253,4 +259,43 @@ test('syncNginxBlocklist exports only valid PROD IPs and strictly excludes TEST,
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('resolveClientIp and isDashboardAccessAllowed resist leftmost X-Forwarded-For spoofing', () => {
+  assert.equal(normalizeIp('::ffff:223.19.144.251'), '223.19.144.251')
+
+  // Attacker spoofs leftmost X-Forwarded-For with admin IP while Nginx sets X-Real-IP to real attacker IP
+  const resolvedWithRealIp = resolveClientIp({
+    xRealIp: '198.51.100.99',
+    xForwardedFor: '223.19.144.251, 198.51.100.99',
+    remoteAddress: '127.0.0.1'
+  })
+  assert.equal(resolvedWithRealIp, '198.51.100.99')
+
+  // Without X-Real-IP, uses rightmost X-Forwarded-For appended by Nginx (not spoofed leftmost)
+  const resolvedFromXff = resolveClientIp({
+    xForwardedFor: '223.19.144.251, 198.51.100.88',
+    remoteAddress: '127.0.0.1'
+  })
+  assert.equal(resolvedFromXff, '198.51.100.88')
+
+  // Cloudflare header is only trusted when explicitly enabled
+  const cfIgnored = resolveClientIp({
+    cfConnectingIp: '223.19.144.251',
+    xRealIp: '104.28.219.137',
+    trustCfConnectingIp: false
+  })
+  assert.equal(cfIgnored, '104.28.219.137')
+
+  const cfTrusted = resolveClientIp({
+    cfConnectingIp: '223.19.144.251',
+    xRealIp: '104.28.219.137',
+    trustCfConnectingIp: true
+  })
+  assert.equal(cfTrusted, '223.19.144.251')
+
+  const allowlist = parseAllowlist('223.19.144.251')
+  assert.equal(isDashboardAccessAllowed('::ffff:223.19.144.251', allowlist), true)
+  assert.equal(isDashboardAccessAllowed('127.0.0.1', allowlist), true)
+  assert.equal(isDashboardAccessAllowed('198.51.100.99', allowlist), false)
 })
