@@ -61,8 +61,10 @@ export default defineEventHandler(async (event) => {
       evaluation.ip,
       `${testPrefix}${evaluation.reasonZh}`,
       minutes,
-      evaluation.isTest ? 'shield-test-auto' : 'shield-layer1-auto'
+      evaluation.isTest ? 'shield-test-auto' : 'shield-layer1-auto',
+      { isTest: evaluation.isTest }
     )
+    store.syncNginxBlocklist({ allowlist })
     store.appendAudit({
       decision: 'DENY',
       risk: evaluation.severity,

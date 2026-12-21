@@ -213,3 +213,44 @@ test('ShieldStore preserves tempBlocks on corrupt state read and records blockHi
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('syncNginxBlocklist exports only valid PROD IPs and strictly excludes TEST, allowlist, and invalid strings', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-shield-nginx-'))
+  try {
+    const store = new ShieldStore(tmpDir)
+    store.addTempBlock('203.0.113.88', 'SQLi 真實攻擊', 60, 'shield-layer1-auto', { isTest: false })
+    store.addTempBlock('198.51.100.23', '[TEST] 模擬演練', 60, 'shield-test-auto', { isTest: true })
+    store.addTempBlock('223.19.144.251', '誤加入的管理員 IP', 60, 'node0-human', { isTest: false })
+    store.addTempBlock('127.0.0.1', '本機迴路', 60, 'node0-human', { isTest: false })
+    store.addTempBlock('1.2.3.4; allow all', '惡意注入字串', 60, 'node0-human', { isTest: false })
+
+    const res1 = store.syncNginxBlocklist({ allowlist: ['127.0.0.1', '::1', '223.19.144.251'] })
+    assert.equal(res1.changed, true)
+    assert.equal(res1.activeProdCount, 1)
+    assert.equal(res1.skippedTestCount, 1)
+    assert.equal(res1.skippedAllowlistCount, 2)
+    assert.equal(res1.skippedInvalidCount, 1)
+    assert.deepEqual(res1.ips, ['203.0.113.88'])
+
+    const conf = fs.readFileSync(store.nginxBlocklistFile, 'utf8')
+    assert.ok(conf.includes('deny 203.0.113.88;'))
+    assert.ok(!conf.includes('198.51.100.23'))
+    assert.ok(!conf.includes('223.19.144.251'))
+    assert.ok(!conf.includes('127.0.0.1'))
+    assert.ok(!conf.includes('allow all'))
+
+    // Second call with no state changes must report changed === false (no unnecessary Nginx reload)
+    const res2 = store.syncNginxBlocklist({ allowlist: ['127.0.0.1', '::1', '223.19.144.251'] })
+    assert.equal(res2.changed, false)
+
+    // Unblocking removes IP from nginx-blocklist.conf cleanly
+    store.removeTempBlock('203.0.113.88')
+    const res3 = store.syncNginxBlocklist({ allowlist: ['127.0.0.1', '::1', '223.19.144.251'] })
+    assert.equal(res3.changed, true)
+    assert.equal(res3.activeProdCount, 0)
+    const emptyConf = fs.readFileSync(store.nginxBlocklistFile, 'utf8')
+    assert.ok(!emptyConf.includes('deny '))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

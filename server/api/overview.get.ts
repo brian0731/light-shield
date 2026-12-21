@@ -4,8 +4,10 @@ import { parseAllowlist } from '../utils/shieldCore.mjs'
 
 export default defineEventHandler((event) => {
   const config = getShieldConfig(event)
+  const allowlist = parseAllowlist(config.adminAllowlistIps)
   const store = getShieldStore()
   const state = store.pruneExpiredBlocks()
+  const nginxSync = store.syncNginxBlocklist({ allowlist })
   const auditIntegrity = store.verifyAuditLog()
   const recentAudit = store.readAuditLog(30).reverse()
   const reportDates = store.listReportDates()
@@ -16,8 +18,9 @@ export default defineEventHandler((event) => {
       configured: Boolean(config.difyApiUrl && config.difyApiKey),
       mode: config.difyMode || 'workflow'
     },
-    allowlist: parseAllowlist(config.adminAllowlistIps),
+    allowlist,
     defaultTempBlockMinutes: config.tempBlockMinutes,
+    nginxSync,
     stats: {
       totalEvents: events.length,
       autoBlocked: events.filter((e: any) => e.hybridAction === 'AUTO_TEMP_BLOCK').length,

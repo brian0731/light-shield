@@ -374,12 +374,20 @@ onUnmounted(() => {
             管理員白名單 IP：<code>{{ overview.allowlist.join(', ') }}</code>（永不自動封鎖）
             <br />
             自動暫封預設時長：<strong>{{ formatDurationLabel(overview.defaultTempBlockMinutes) }}</strong>（修改 <code>.env</code> 的 <code>TEMP_BLOCK_MINUTES</code> 並重啟即生效）
+            <br />
+            Nginx 全站封鎖清單：已寫入 <strong>{{ overview.nginxSync?.activeProdCount ?? 0 }}</strong> 個真實 <code>PROD</code> IP
+            <span v-if="overview.nginxSync?.skippedTestCount">
+              （已隔離 <strong>{{ overview.nginxSync.skippedTestCount }}</strong> 個 <code>[TEST]</code> 模擬 IP）
+            </span>
           </p>
           <p class="muted" v-if="overview.tempBlocks.length === 0">目前沒有暫封中的 IP。</p>
           <div v-for="blk in overview.tempBlocks" :key="blk.ip" class="block-row">
             <div>
               <div class="block-head">
                 <strong><code>{{ blk.ip }}</code></strong>
+                <span class="badge" :class="blk.isTest ? 'muted-badge' : 'bad'">
+                  {{ blk.isTest ? 'TEST（不寫入 Nginx）' : 'PROD（全站 Nginx 封鎖）' }}
+                </span>
                 <span class="badge warn">{{ formatRemaining(blk.expiresAtMs) }}</span>
               </div>
               <div class="small muted">{{ blk.reasonZh }}</div>

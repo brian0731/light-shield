@@ -81,6 +81,25 @@ chown -R www:www /www/wwwroot/light-shield/data
      ```
 2. 按一下該任務旁的 **Execute（立即執行）**，點 **Logs** 看到「今日雙報告產出完成」即代表排程成功！
 
+### 步驟 7（選用但強烈建議）：讓暫封名單生效到「整台伺服器所有網站／所有頁面」
+預設暫封只作用在 Light Shield 自身的應用層。若要讓被暫封的真實攻擊 IP（`PROD`）**在整台 aaPanel 伺服器的所有網站、所有頁面直接回傳 `403 Forbidden`**（同時絕不封鎖 `ADMIN_ALLOWLIST_IPS` 管理員與 `[TEST]` 模擬測試 IP）：
+
+1. 先確認 `data/nginx-blocklist.conf` 已存在（訪問一次 Light Shield 儀表板或執行一次下方同步腳本就會自動建立）。
+2. 在 aaPanel → **App Store → Nginx → Setting → Config File（設定檔）**，找到 `http {` 區塊，在裡面的 `include /www/server/panel/vhost/nginx/*.conf;` 附近加入**一行**：
+   ```nginx
+   include /www/wwwroot/light-shield/data/nginx-blocklist.conf;
+   ```
+   > 若你的安裝路徑是 `/www/wwwroot/node/light-shield`，請將路徑改成實際目錄。
+3. 在 aaPanel **Cron（計畫任務）** 將每 1～5 分鐘巡檢腳本設為（先掃日誌、再安全同步 Nginx）：
+   ```bash
+   export SHIELD_URL="http://127.0.0.1:3030"
+   node /www/wwwroot/light-shield/deploy/aapanel-log-collector.mjs
+   bash /www/wwwroot/light-shield/deploy/aapanel-sync-nginx-blocks.sh
+   ```
+   - 腳本只有在清單變動時才會先跑 `nginx -t` 檢查、通過後執行 `nginx -s reload`；若語法異常會自動回滾，且完全不動 SSH／iptables，不怕鎖死伺服器。
+   - **一鍵緊急清空封鎖（萬一誤封）**：執行 `printf '# emergency reset\n' > /www/wwwroot/light-shield/data/nginx-blocklist.conf && /www/server/nginx/sbin/nginx -s reload`。
+   - **Cloudflare / CDN 提醒**：若網站前方有掛 Cloudflare 或其他反向代理，請務必在 Nginx 設定 `set_real_ip_from` + `real_ip_header CF-Connecting-IP;`，避免把 CDN 節點 IP 誤判為攻擊來源。
+
 ---
 
 ## 三、一鍵自動排查（Auto-Diagnose）

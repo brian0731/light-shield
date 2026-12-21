@@ -99,12 +99,14 @@ node tests/test-dify-live.mjs
 2. **aaPanel → Website → Node Project**：
    - Run opt 選 `start`（對應 `node --env-file-if-exists=.env .output/server/index.mjs`，會自動讀 `.env`）
    - Port 填 `3030`，Run user 選 `www`，綁定網域並開啟 SSL + 管理後台 Password Access（或 Nginx IP 白名單）。
-3. **開啟兩條 aaPanel Cron（計畫任務）達成全自動閉環**：
-   - **每 5 分鐘自動增量查真實 Server Log（Nginx + SSH）**：
+3. **開啟兩條 aaPanel Cron（計畫任務）達成全自動閉環（含全站 Nginx 封鎖同步）**：
+   - **每 1～5 分鐘自動增量查真實 Server Log（Nginx + SSH）並同步全站 Nginx 封鎖清單**：
      ```bash
      export SHIELD_URL="http://127.0.0.1:3030"
      node /www/wwwroot/node/light-shield/deploy/aapanel-log-collector.mjs
+     bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-nginx-blocks.sh
      ```
+     > 只要在 aaPanel Nginx 主設定的 `http { ... }` 加入一行 `include /www/wwwroot/node/light-shield/data/nginx-blocklist.conf;`，暫封名單就會自動套用到整台伺服器的所有網站與所有頁面（嚴格排除管理員白名單與 `[TEST]` 模擬 IP，重載前自動跑 `nginx -t`）。
    - **每天 23:55 自動產出每日雙報告**：
      ```bash
      export SHIELD_URL="http://127.0.0.1:3030"
@@ -129,7 +131,8 @@ node tests/test-dify-live.mjs
 | `server/utils/reportBuilder.mjs` | 每日雙報告產生器（區分 `PROD` 與 `[TEST]`） |
 | `POST /api/inspect` | 送入請求／日誌進行檢核與 AI 分析（支援 `isTest: true/false`） |
 | `POST /api/approvals/:id` | 0 號節點核准暫封（`APPROVE`）或標記誤報（`DISMISS`） |
-| `DELETE /api/blocks/:ip` | 0 號節點手動一鍵解封回滾 |
+| `DELETE /api/blocks/:ip` | 0 號節點手動一鍵解封回滾（同步更新 Nginx 封鎖清單） |
+| `POST /api/blocks/sync-nginx` | 清理過期暫封並重整 `data/nginx-blocklist.conf`（供 aaPanel Cron 安全重載 Nginx） |
 | `POST /api/reports/generate` | 產出今日雙報告（支援 `x-cron-secret` 供 aaPanel Cron 呼叫） |
 | `GET /api/reports/latest` | 讀取最新每日防護報告與光之協定報告 |
 

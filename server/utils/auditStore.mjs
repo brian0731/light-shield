@@ -5,7 +5,16 @@
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
+
+const PROTECTED_LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '0.0.0.0', '::'])
+
+export function isValidNginxIp(ip) {
+  const cleaned = String(ip || '').trim()
+  if (!cleaned || /\s|[;{}#]/.test(cleaned)) return false
+  return net.isIP(cleaned) !== 0
+}
 
 function ensureDir(dirPath) {
   fs.mkdirSync(dirPath, { recursive: true })
@@ -30,6 +39,7 @@ export class ShieldStore {
     this.dataDir = dataDir
     this.stateFile = path.join(this.dataDir, 'state.json')
     this.auditFile = path.join(this.dataDir, 'audit.jsonl')
+    this.nginxBlocklistFile = path.join(this.dataDir, 'nginx-blocklist.conf')
     this.reportsDir = path.join(this.dataDir, 'reports')
     this._lastGoodState = null
     ensureDir(this.dataDir)
@@ -143,19 +153,24 @@ export class ShieldStore {
     return state.tempBlocks[ip] || null
   }
 
-  addTempBlock(ip, reasonZh, minutes = 30, actor = 'shield-auto') {
+  addTempBlock(ip, reasonZh, minutes = 30, actor = 'shield-auto', extra = {}) {
     const state = this.pruneExpiredBlocks()
     const parsedMinutes = Number(minutes)
     const safeMinutes =
       Number.isFinite(parsedMinutes) && parsedMinutes > 0
         ? Math.min(Math.round(parsedMinutes), 43200)
         : 30
+    const isTest =
+      extra.isTest !== undefined
+        ? Boolean(extra.isTest)
+        : /^\[TEST\]/i.test(String(reasonZh || '').trim()) || /test/i.test(String(actor || ''))
     const nowMs = Date.now()
     const expiresAtMs = nowMs + safeMinutes * 60_000
     state.tempBlocks[ip] = {
       ip,
       reasonZh,
       actor,
+      isTest,
       durationMinutes: safeMinutes,
       blockedAt: new Date(nowMs).toISOString(),
       expiresAt: new Date(expiresAtMs).toISOString(),
@@ -181,6 +196,94 @@ export class ShieldStore {
       this.saveState(state)
     }
     return existed
+  }
+
+  /**
+   * Atomically render data/nginx-blocklist.conf for full-server Nginx `include`.
+   * Strictly excludes ADMIN_ALLOWLIST_IPS, loopback IPs, invalid IP strings, and [TEST] blocks.
+   */
+  syncNginxBlocklist({ allowlist = [], includeTest = false, nowMs = Date.now() } = {}) {
+    ensureDir(this.dataDir)
+    const state = this.pruneExpiredBlocks(nowMs)
+    const allowSet = new Set(
+      [...PROTECTED_LOOPBACK_IPS, ...(Array.isArray(allowlist) ? allowlist : [])].map((x) =>
+        String(x).trim()
+      )
+    )
+
+    const prodIps = []
+    let skippedTestCount = 0
+    let skippedAllowlistCount = 0
+    let skippedInvalidCount = 0
+
+    for (const blk of Object.values(state.tempBlocks)) {
+      const ip = String(blk.ip || '').trim()
+      const blockIsTest =
+        Boolean(blk.isTest) ||
+        /^\[TEST\]/i.test(String(blk.reasonZh || '').trim()) ||
+        /test/i.test(String(blk.actor || ''))
+
+      if (!includeTest && blockIsTest) {
+        skippedTestCount++
+        continue
+      }
+      if (allowSet.has(ip)) {
+        skippedAllowlistCount++
+        continue
+      }
+      if (!isValidNginxIp(ip)) {
+        skippedInvalidCount++
+        continue
+      }
+      prodIps.push(ip)
+    }
+
+    prodIps.sort()
+
+    const lines = [
+      '# Light Shield auto-generated Nginx full-server blocklist (DO NOT EDIT MANUALLY)',
+      '# Include this file inside Nginx http { ... } block for server-wide protection.',
+      `# Active PROD blocked IPs: ${prodIps.length} (skipped: ${skippedTestCount} TEST, ${skippedAllowlistCount} allowlist, ${skippedInvalidCount} invalid)`,
+      ...prodIps.map((ip) => `deny ${ip};`),
+      ''
+    ]
+    const content = lines.join('\n')
+
+    // Only write if content actually changed (keeps mtime/hash stable for reload scripts)
+    const existing = fs.existsSync(this.nginxBlocklistFile)
+      ? fs.readFileSync(this.nginxBlocklistFile, 'utf8')
+      : null
+
+    let changed = existing !== content
+    if (changed) {
+      const tmpFile = `${this.nginxBlocklistFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+      try {
+        fs.writeFileSync(tmpFile, content, 'utf8')
+        try {
+          fs.renameSync(tmpFile, this.nginxBlocklistFile)
+        } catch {
+          fs.writeFileSync(this.nginxBlocklistFile, content, 'utf8')
+        }
+      } finally {
+        if (fs.existsSync(tmpFile)) {
+          try {
+            fs.unlinkSync(tmpFile)
+          } catch {
+            // ignore cleanup error
+          }
+        }
+      }
+    }
+
+    return {
+      filePath: this.nginxBlocklistFile,
+      changed,
+      activeProdCount: prodIps.length,
+      skippedTestCount,
+      skippedAllowlistCount,
+      skippedInvalidCount,
+      ips: prodIps
+    }
   }
 
   recordEvent(eventRecord) {

@@ -42,8 +42,10 @@ export default defineEventHandler(async (event) => {
         item.ip,
         `0 號節點核准暫封：${item.reasonZh}`,
         requestedMinutes,
-        'node0-human'
+        'node0-human',
+        { isTest: Boolean(item.isTest) }
       )
+      store.syncNginxBlocklist({ allowlist })
       store.appendAudit({
         decision: 'DENY',
         risk: item.severity,
