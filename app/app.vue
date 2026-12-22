@@ -14,27 +14,35 @@ const sidebarOpenMobile = ref(false)
 // Google Maps Dark Security Style state
 const googleMapEl = ref<HTMLElement | null>(null)
 const mapEngine = ref<'google' | 'svg'>('google')
+const mapExpanded = ref(false)
 const googleMapReady = ref(false)
 const googleMapError = ref('')
 let gmapInstance: any = null
 let gmapOverlays: any[] = []
+let gmapHotspotCircles: Array<{ circle: any; baseRadius: number }> = []
 let gmapLoadPromise: Promise<any> | null = null
 
 const GOOGLE_MAP_DARK_STYLE = [
-  { elementType: 'geometry', stylers: [{ color: '#14151c' }] },
+  { elementType: 'geometry', stylers: [{ color: '#161a23' }] },
   { elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
-  { elementType: 'labels.text.fill', stylers: [{ color: '#6b7082' }] },
-  { elementType: 'labels.text.stroke', stylers: [{ color: '#08090c' }] },
-  { featureType: 'administrative.country', elementType: 'geometry.stroke', stylers: [{ color: '#2b2f3d' }] },
-  { featureType: 'administrative.province', elementType: 'geometry.stroke', stylers: [{ color: '#1c1f29' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#b6c0d4' }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: '#070a10' }, { weight: 3 }] },
+  { featureType: 'administrative.country', elementType: 'geometry.stroke', stylers: [{ color: '#4d5870' }, { weight: 1.2 }] },
+  { featureType: 'administrative.country', elementType: 'labels.text.fill', stylers: [{ color: '#e2e8f5' }] },
+  { featureType: 'administrative.province', elementType: 'geometry.stroke', stylers: [{ color: '#333c4f' }, { weight: 0.9 }] },
+  { featureType: 'administrative.province', elementType: 'labels.text.fill', stylers: [{ color: '#c4cee3' }] },
+  { featureType: 'administrative.locality', elementType: 'labels.text.fill', stylers: [{ color: '#dce3f2' }] },
+  { featureType: 'administrative.neighborhood', elementType: 'labels.text.fill', stylers: [{ color: '#9ca8c2' }] },
   { featureType: 'administrative.land_parcel', stylers: [{ visibility: 'off' }] },
-  { featureType: 'landscape.natural', elementType: 'geometry', stylers: [{ color: '#111218' }] },
+  { featureType: 'landscape.natural', elementType: 'geometry', stylers: [{ color: '#131720' }] },
   { featureType: 'poi', stylers: [{ visibility: 'off' }] },
-  { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#1b1d26' }] },
-  { featureType: 'road', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#2b3346' }] },
+  { featureType: 'road.arterial', elementType: 'geometry', stylers: [{ color: '#212736' }] },
+  { featureType: 'road.local', elementType: 'geometry', stylers: [{ color: '#1b202c' }] },
+  { featureType: 'road', elementType: 'labels.text.fill', stylers: [{ color: '#8f9bb5' }] },
   { featureType: 'transit', stylers: [{ visibility: 'off' }] },
-  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#07080b' }] },
-  { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: '#393d4a' }] }
+  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#070a10' }] },
+  { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: '#586682' }] }
 ]
 
 const overview = ref<any>(null)
@@ -715,6 +723,21 @@ function clearGoogleMapOverlays() {
     }
   }
   gmapOverlays = []
+  gmapHotspotCircles = []
+}
+
+function updateCircleSizesForZoom() {
+  if (!gmapInstance) return
+  const z = Number(gmapInstance.getZoom?.() || 2)
+  // Shrink halo radius smoothly as user zooms in so city/district names underneath stay 100% readable
+  const scale = Math.pow(0.54, Math.max(0, z - 2))
+  const fillOpacity = z >= 6 ? 0.1 : z >= 4 ? 0.14 : 0.2
+  for (const item of gmapHotspotCircles) {
+    item.circle.setOptions({
+      radius: Math.max(6000, Math.round(item.baseRadius * scale)),
+      fillOpacity
+    })
+  }
 }
 
 function renderGoogleMapOverlays() {
@@ -728,14 +751,15 @@ function renderGoogleMapOverlays() {
   const srvPos = { lat: Number(srv.lat ?? 22.3193), lng: Number(srv.lon ?? 114.1694) }
 
   // Protected HK Origin Server Marker (emerald glow)
+  const srvBaseRadius = 220000
   const srvHalo = new gmaps.Circle({
     map: gmapInstance,
     center: srvPos,
-    radius: 260000,
+    radius: srvBaseRadius,
     fillColor: '#2dd47e',
-    fillOpacity: 0.2,
+    fillOpacity: 0.18,
     strokeColor: '#2dd47e',
-    strokeOpacity: 0.7,
+    strokeOpacity: 0.72,
     strokeWeight: 1.2,
     clickable: false
   })
@@ -743,49 +767,65 @@ function renderGoogleMapOverlays() {
     map: gmapInstance,
     position: srvPos,
     title: srv.label || 'Hong Kong Origin Node',
+    label: {
+      text: 'HK ORIGIN',
+      color: '#7ef0b5',
+      fontSize: '10px',
+      fontWeight: '700'
+    },
     icon: {
       path: gmaps.SymbolPath.CIRCLE,
-      scale: 6.5,
+      scale: 7,
       fillColor: '#2dd47e',
       fillOpacity: 1,
-      strokeColor: '#09090b',
-      strokeWeight: 2
+      strokeColor: '#070a10',
+      strokeWeight: 2,
+      labelOrigin: new gmaps.Point(0, -2.2)
     },
     zIndex: 20
   })
   gmapOverlays.push(srvHalo, srvMarker)
+  gmapHotspotCircles.push({ circle: srvHalo, baseRadius: srvBaseRadius })
 
   const maxCount = Math.max(1, ...projectedMap.value.points.map((p: any) => p.count || 1))
 
   for (const pt of projectedMap.value.points) {
     const pos = { lat: Number(pt.lat), lng: Number(pt.lon) }
     const ratio = (pt.count || 1) / maxCount
+    const baseRadius = 200000 + ratio * 420000
 
-    // Outer ember halo
+    // Outer ember halo (auto-shrinks on zoom so city labels remain sharp)
     const outerCircle = new gmaps.Circle({
       map: gmapInstance,
       center: pos,
-      radius: 240000 + ratio * 520000,
+      radius: baseRadius,
       fillColor: '#ff5d3a',
-      fillOpacity: 0.2,
+      fillOpacity: 0.18,
       strokeColor: '#ff5d3a',
       strokeOpacity: 0.55,
       strokeWeight: 1,
       clickable: true
     })
 
-    // Inner bright core marker
+    // Inner bright core marker with crisp count badge
     const coreMarker = new gmaps.Marker({
       map: gmapInstance,
       position: pos,
       title: `${pt.label} (${pt.count} 次)`,
+      label: {
+        text: `${pt.city || pt.country || ''} (${pt.count})`.trim(),
+        color: '#ffe2da',
+        fontSize: '11px',
+        fontWeight: '700'
+      },
       icon: {
         path: gmaps.SymbolPath.CIRCLE,
-        scale: 5 + ratio * 5.5,
+        scale: 5.5 + ratio * 4.5,
         fillColor: '#ff5d3a',
-        fillOpacity: 0.95,
+        fillOpacity: 0.96,
         strokeColor: '#ffd2c7',
-        strokeWeight: 1.5
+        strokeWeight: 1.5,
+        labelOrigin: new gmaps.Point(0, -2.2)
       },
       zIndex: 30
     })
@@ -819,16 +859,20 @@ function renderGoogleMapOverlays() {
     outerCircle.addListener('click', () => {
       hoveredMapPoint.value = pt
       gmapInstance?.panTo(pos)
+      if ((gmapInstance?.getZoom?.() || 2) < 6) gmapInstance.setZoom(6)
     })
     coreMarker.addListener('mouseover', onSelect)
     coreMarker.addListener('click', () => {
       hoveredMapPoint.value = pt
       gmapInstance?.panTo(pos)
-      if ((gmapInstance?.getZoom?.() || 2) < 5) gmapInstance.setZoom(5)
+      if ((gmapInstance?.getZoom?.() || 2) < 6) gmapInstance.setZoom(6)
     })
 
     gmapOverlays.push(outerCircle, coreMarker, arcLine)
+    gmapHotspotCircles.push({ circle: outerCircle, baseRadius })
   }
+
+  updateCircleSizesForZoom()
 }
 
 async function initGoogleMapIfNeeded() {
@@ -846,18 +890,22 @@ async function initGoogleMapIfNeeded() {
         center: { lat: 24, lng: 60 },
         zoom: 2,
         minZoom: 2,
-        maxZoom: 12,
-        backgroundColor: '#07080b',
+        maxZoom: 14,
+        backgroundColor: '#070a10',
         styles: GOOGLE_MAP_DARK_STYLE,
         disableDefaultUI: true,
         zoomControl: true,
         fullscreenControl: true,
         streetViewControl: false,
         mapTypeControl: false,
+        gestureHandling: 'greedy',
         restriction: {
           latLngBounds: { north: 83, south: -75, west: -180, east: 180 },
           strictBounds: false
         }
+      })
+      gmapInstance.addListener('zoom_changed', () => {
+        updateCircleSizesForZoom()
       })
     }
     googleMapReady.value = true
@@ -866,6 +914,16 @@ async function initGoogleMapIfNeeded() {
     googleMapError.value = err?.message || 'Google Maps 載入失敗，已切換離線暗黑地圖。'
     googleMapReady.value = false
   }
+}
+
+function toggleMapExpanded() {
+  mapExpanded.value = !mapExpanded.value
+  nextTick(() => {
+    const gmaps = (window as any)?.google?.maps
+    if (gmapInstance && gmaps?.event) {
+      gmaps.event.trigger(gmapInstance, 'resize')
+    }
+  })
 }
 
 function resetGoogleMapView() {
@@ -1199,14 +1257,14 @@ onUnmounted(() => {
           <!-- Main 2-Column Command Grid: Threat Map (Left) + AI Live Activity (Right) -->
           <section class="command-grid">
             <!-- LEFT: Threat Map + Top Attack Locations -->
-            <div class="panel map-panel">
+            <div class="panel map-panel" :class="{ 'map-expanded': mapExpanded }">
               <div class="panel-head">
                 <div>
                   <h2>Threat Map · 全球攻擊點實時地圖</h2>
                   <p class="muted small">
                     {{
                       useGoogleMap
-                        ? 'Google Maps 黑底安全風格（可縮放拖曳 · 紅光熱點飛向香港源站）'
+                        ? 'Google Maps 高對比黑底安全地圖（滾輪自由縮放 · 放大自動縮小光圈不遮地名）'
                         : '即時 GeoIP 定位（紅光熱點 → 香港源站節點） · 於 .env 填入 GOOGLE_MAPS_API_KEY 即自動啟用 Google Maps 黑底地圖'
                     }}
                   </p>
@@ -1221,8 +1279,10 @@ onUnmounted(() => {
                       點陣圖
                     </button>
                   </div>
+                  <button class="ghost-sm" @click="toggleMapExpanded">
+                    {{ mapExpanded ? '⤡ 恢復雙欄' : '⛶ 放大全寬地圖' }}
+                  </button>
                   <button v-if="useGoogleMap" class="ghost-sm" @click="resetGoogleMapView">重設視角</button>
-                  <button class="ghost-sm" @click="switchView('incidents')">管理封鎖 ↗</button>
                 </div>
               </div>
 
@@ -1351,15 +1411,34 @@ onUnmounted(() => {
 
                 <!-- Floating Map Tooltip / Empty Overlay -->
                 <div v-if="hoveredMapPoint" class="map-tooltip">
-                  <div class="row-between">
+                  <div class="row-between" style="margin-bottom: 4px;">
                     <strong>{{ hoveredMapPoint.label }}</strong>
-                    <span class="pill-ember">{{ hoveredMapPoint.count }} 次</span>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <span class="pill-ember">{{ hoveredMapPoint.count }} 次</span>
+                      <button class="tip-close" @click="hoveredMapPoint = null">✕</button>
+                    </div>
                   </div>
                   <div class="small muted mono">
                     IP: {{ hoveredMapPoint.ips.slice(0, 3).join(', ') }}
                     <span v-if="hoveredMapPoint.ips.length > 3"> +{{ hoveredMapPoint.ips.length - 3 }}</span>
                   </div>
                   <div v-if="hoveredMapPoint.isp" class="small muted">ISP: {{ hoveredMapPoint.isp }}</div>
+                  <div v-if="hoveredMapPoint.ips?.length" class="row-actions" style="margin-top: 8px;">
+                    <button
+                      class="btn-ember nowrap-btn tip-btn"
+                      :disabled="manualBusy"
+                      @click="submitManualBlock({ ip: hoveredMapPoint.ips[0], duration: '60', reasonZh: `地圖快速封鎖 1 小時（${hoveredMapPoint.label}）` })"
+                    >
+                      封 {{ hoveredMapPoint.ips[0] }} (1H)
+                    </button>
+                    <button
+                      class="btn-danger nowrap-btn tip-btn"
+                      :disabled="manualBusy"
+                      @click="submitManualBlock({ ip: hoveredMapPoint.ips[0], duration: 'permanent', reasonZh: `地圖快速永久封鎖（${hoveredMapPoint.label}）` })"
+                    >
+                      ♾️ 永久
+                    </button>
+                  </div>
                 </div>
                 <div v-else-if="projectedMap.points.length === 0" class="map-empty-hint">
                   尚無公網攻擊點定位資料（真實攻擊或手動封鎖公網 IP 後，將自動在地圖標記紅光熱點）
@@ -2420,9 +2499,12 @@ code {
 /* ====== MAIN 2-COLUMN COMMAND GRID ====== */
 .command-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.75fr) minmax(340px, 0.95fr);
   gap: 16px;
   align-items: stretch;
+}
+.map-panel.map-expanded {
+  grid-column: 1 / -1;
 }
 .two-col {
   display: grid;
@@ -2481,8 +2563,24 @@ code {
 }
 .gmap-canvas {
   width: 100%;
-  height: 360px;
-  background: #07080b;
+  height: clamp(500px, 56vh, 680px);
+  background: #070a10;
+}
+.map-panel.map-expanded .gmap-canvas {
+  height: clamp(600px, 74vh, 840px);
+}
+.tip-close {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 0.85rem;
+}
+.tip-close:hover { color: #fff; }
+.tip-btn {
+  padding: 5px 9px;
+  font-size: 0.74rem;
 }
 .map-warn-bar {
   margin-bottom: 10px;
@@ -2590,7 +2688,7 @@ code {
   flex-direction: column;
   gap: 8px;
   overflow-y: auto;
-  max-height: 540px;
+  max-height: 700px;
 }
 .activity-item {
   display: flex;
