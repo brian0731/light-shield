@@ -1,4 +1,14 @@
 <script setup lang="ts">
+import {
+  INTRUSION_DRILL_SCENARIOS,
+  buildIntrusionAlertPayload,
+  playDefenseEngagedSound,
+  playRedAlertSiren,
+  speakBilingualAlert,
+  stopAlertAudio,
+  type AlertLangMode,
+  type IntrusionAlertPayload
+} from '~/utils/redAlertEngine'
 import { ThreatMapFxEngine, type FxInterceptEvent } from '~/utils/threatMapFx'
 
 type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'patches' | 'intel' | 'reports' | 'vault'
@@ -35,6 +45,15 @@ const googleMapError = ref('')
 const cyberFxEnabled = ref(true)
 const sessionInterceptCount = ref(0)
 const interceptTicker = ref<FxInterceptEvent[]>([])
+
+// Futuristic Red Intrusion Alert + Sound + Bilingual (EN + Cantonese) Defense Command state
+const activeIntrusionAlert = ref<IntrusionAlertPayload | null>(null)
+const alertNeutralizedState = ref(false)
+const alertSoundEnabled = ref(true)
+const alertVoiceEnabled = ref(true)
+const alertLangMode = ref<AlertLangMode>('both')
+let lastRealAlertAtMs = 0
+let alertNeutralizeTimer: ReturnType<typeof setTimeout> | null = null
 let gmapInstance: any = null
 let gmapProjectionOverlay: any = null
 let gmapOverlays: any[] = []
@@ -1384,6 +1403,132 @@ function triggerCyberDemoPulse() {
   })
 }
 
+function playIntrusionAudio(payload: IntrusionAlertPayload) {
+  stopAlertAudio()
+  if (alertSoundEnabled.value) {
+    playRedAlertSiren(3)
+  }
+  if (alertVoiceEnabled.value) {
+    speakBilingualAlert(payload, alertLangMode.value)
+  }
+}
+
+function openIntrusionAlert(payload: IntrusionAlertPayload) {
+  if (alertNeutralizeTimer) {
+    clearTimeout(alertNeutralizeTimer)
+    alertNeutralizeTimer = null
+  }
+  alertNeutralizedState.value = false
+  activeIntrusionAlert.value = payload
+  playIntrusionAudio(payload)
+
+  // Also launch a high-priority missile on the Threat Map if coordinates exist
+  if (
+    fxEngine &&
+    cyberFxEnabled.value &&
+    typeof payload.geoLat === 'number' &&
+    typeof payload.geoLon === 'number'
+  ) {
+    fxEngine.launchMissile({
+      fromLat: payload.geoLat,
+      fromLon: payload.geoLon,
+      fromLabel: payload.geoLabel,
+      ip: payload.ip,
+      severity: 'CRITICAL',
+      blocked: false,
+      statusLabel: payload.isDrill ? '🚨 DRILL INTRUSION' : '🚨 CRITICAL ALERT',
+      isDemo: payload.isDrill
+    })
+  }
+}
+
+function triggerIntrusionDrill(scenarioKey = 'rce-php') {
+  const scenario =
+    INTRUSION_DRILL_SCENARIOS.find((s) => s.key === scenarioKey) || INTRUSION_DRILL_SCENARIOS[0]
+  const payload = buildIntrusionAlertPayload({
+    isDrill: true,
+    scenarioKey: scenario.key,
+    ip: scenario.ip,
+    geoLabel: scenario.geoLabel,
+    geoLat: scenario.geoLat,
+    geoLon: scenario.geoLon,
+    method: scenario.method,
+    path: scenario.path,
+    category: scenario.category,
+    severity: scenario.severity
+  })
+  openIntrusionAlert(payload)
+}
+
+function replayIntrusionAudio() {
+  if (!activeIntrusionAlert.value) return
+  playIntrusionAudio(activeIntrusionAlert.value)
+}
+
+function dismissIntrusionAlert() {
+  stopAlertAudio()
+  if (alertNeutralizeTimer) {
+    clearTimeout(alertNeutralizeTimer)
+    alertNeutralizeTimer = null
+  }
+  alertNeutralizedState.value = false
+  activeIntrusionAlert.value = null
+}
+
+async function executeAlertDefenseAction(mode: 'block-1h' | 'block-perm' | 'drill-neutralize' | 'goto-patches') {
+  const alert = activeIntrusionAlert.value
+  if (!alert) return
+  stopAlertAudio()
+
+  if (mode === 'goto-patches') {
+    dismissIntrusionAlert()
+    switchView('patches')
+    return
+  }
+
+  if (mode === 'block-1h' || mode === 'block-perm') {
+    await submitManualBlock({
+      ip: alert.ip,
+      duration: mode === 'block-perm' ? 'permanent' : '60',
+      reasonZh: `紅色警報緊急防禦封鎖（${alert.category}）`
+    })
+  }
+
+  // Flip HUD to Emerald Neutralized state + play defense chime + trigger shield wave on map
+  alertNeutralizedState.value = true
+  if (alertSoundEnabled.value) {
+    playDefenseEngagedSound()
+  }
+  if (fxEngine && cyberFxEnabled.value) {
+    if (typeof alert.geoLat === 'number' && typeof alert.geoLon === 'number') {
+      fxEngine.launchMissile({
+        fromLat: alert.geoLat,
+        fromLon: alert.geoLon,
+        fromLabel: alert.geoLabel,
+        ip: alert.ip,
+        severity: 'CRITICAL',
+        blocked: true,
+        statusLabel: '🛡️ 403 NEUTRALIZED',
+        isDemo: alert.isDrill
+      })
+    } else if (alert.isDrill) {
+      fxEngine.triggerDemoWave()
+    }
+  }
+
+  alertNeutralizeTimer = setTimeout(() => {
+    alertNeutralizedState.value = false
+    activeIntrusionAlert.value = null
+    alertNeutralizeTimer = null
+  }, 2400)
+}
+
+function handleGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && activeIntrusionAlert.value) {
+    dismissIntrusionAlert()
+  }
+}
+
 function toggleMapExpanded() {
   mapExpanded.value = !mapExpanded.value
   nextTick(() => {
@@ -1510,11 +1655,38 @@ watch(
           isDemo: Boolean(ev.isTest)
         })
       }
+
+      // Auto-trigger futuristic Red Intrusion Alert on new REAL PROD CRITICAL threats (45s anti-spam cooldown)
+      const nowTick = Date.now()
+      if (
+        !ev.isTest &&
+        String(ev.severity || '').toUpperCase() === 'CRITICAL' &&
+        ev.hybridAction !== 'ALLOW' &&
+        !activeIntrusionAlert.value &&
+        nowTick - lastRealAlertAtMs > 45_000
+      ) {
+        lastRealAlertAtMs = nowTick
+        openIntrusionAlert(
+          buildIntrusionAlertPayload({
+            id: id,
+            isDrill: false,
+            ip: ev.ip,
+            geoLabel: ev.geoLabel || '公網來源',
+            geoLat: typeof ev.geoLat === 'number' ? ev.geoLat : null,
+            geoLon: typeof ev.geoLon === 'number' ? ev.geoLon : null,
+            method: ev.method || 'GET',
+            path: ev.path || '/',
+            category: ev.category || 'CRITICAL 高危入侵',
+            severity: 'CRITICAL'
+          })
+        )
+      }
     }
   }
 )
 
 onMounted(async () => {
+  window.addEventListener('keydown', handleGlobalKeydown)
   await refreshAll()
   if (overview.value?.defaultTempBlockMinutes) {
     approveMinutes.value = Number(overview.value.defaultTempBlockMinutes)
@@ -1530,6 +1702,9 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', handleGlobalKeydown)
+  stopAlertAudio()
+  if (alertNeutralizeTimer) clearTimeout(alertNeutralizeTimer)
   if (clockTimer) clearInterval(clockTimer)
   if (pollTimer) clearInterval(pollTimer)
   destroyCyberFxEngine()
@@ -1680,6 +1855,21 @@ onUnmounted(() => {
         </div>
 
         <div class="cmd-right">
+          <button
+            class="ghost-sm alert-drill-btn nowrap-btn"
+            title="啟動未來感入侵紅色警報動畫、聲效與英文＋廣東話大字防禦演習（不影響真實防火牆）"
+            @click="triggerIntrusionDrill('rce-php')"
+          >
+            🚨 紅色警報演習
+          </button>
+          <button
+            class="ghost-sm nowrap-btn"
+            :class="{ 'is-on': alertSoundEnabled }"
+            title="切換入侵警報聲效與語音開關"
+            @click="alertSoundEnabled = !alertSoundEnabled; if (!alertSoundEnabled) stopAlertAudio()"
+          >
+            {{ alertSoundEnabled ? '🔊 警報聲：開' : '🔇 警報聲：關' }}
+          </button>
           <div class="seg-group">
             <button
               class="seg-btn"
@@ -3313,6 +3503,193 @@ onUnmounted(() => {
       </main>
     </div>
 
+    <!-- Futuristic Fullscreen Red Intrusion Alert + Sound + Big Bilingual (EN + Cantonese) Defense Command HUD -->
+    <div
+      v-if="activeIntrusionAlert"
+      class="red-alert-overlay"
+      :class="{ 'is-neutralized': alertNeutralizedState }"
+      role="alertdialog"
+      aria-modal="true"
+      aria-label="入侵紅色警報與緊急防禦指示"
+    >
+      <!-- Pulsing Full-Viewport Vignette + Scanline Sweep + Top/Bottom Cyber Hazard Stripes -->
+      <div class="ra-vignette" aria-hidden="true"></div>
+      <div class="ra-scanbeam" aria-hidden="true"></div>
+      <div class="ra-hazard-bar ra-hazard-top mono" aria-hidden="true">
+        <span>
+          {{
+            alertNeutralizedState
+              ? '/// LIGHT SHIELD ENGAGED · THREAT NEUTRALIZED · 光盾防禦已啟動・威脅成功攔截 /// LIGHT SHIELD ENGAGED · THREAT NEUTRALIZED ///'
+              : activeIntrusionAlert.isDrill
+                ? '/// RED ALERT DRILL · INTRUSION SIMULATION · 紅色入侵防禦演習模式 /// RED ALERT DRILL · INTRUSION SIMULATION · 紅色入侵防禦演習模式 ///'
+                : '/// RED ALERT · CRITICAL INTRUSION DETECTED · 高危入侵紅色警報 /// RED ALERT · CRITICAL INTRUSION DETECTED · 高危入侵紅色警報 ///'
+          }}
+        </span>
+      </div>
+      <div class="ra-hazard-bar ra-hazard-bottom mono" aria-hidden="true">
+        <span>
+          {{
+            alertNeutralizedState
+              ? '/// NODE 0 DEFENSE CONFIRMED · ALL PERIMETERS SECURED · 全站邊界安全 ///'
+              : '/// NODE 0 IMMEDIATE ACTION REQUIRED · 請 0 號節點即刻依大字步驟啟動防禦 ///'
+          }}
+        </span>
+      </div>
+
+      <!-- Center Futuristic Holographic Command Card -->
+      <div class="ra-card">
+        <!-- Neutralized Success Screen -->
+        <template v-if="alertNeutralizedState">
+          <div class="ra-neutralized-box">
+            <div class="ra-neutral-icon">🛡️</div>
+            <div class="ra-neutral-en mono">THREAT NEUTRALIZED · LIGHT SHIELD ACTIVE</div>
+            <div class="ra-neutral-yue">威脅已成功攔截・全站光盾防禦啟動完成！</div>
+            <p class="ra-neutral-sub">
+              {{
+                activeIntrusionAlert.isDrill
+                  ? '演習順利通關（DRILL MODE 未改動任何真實伺服器封鎖清單與日誌）。'
+                  : `已針對來源 ${activeIntrusionAlert.ip} 執行防禦封鎖並同步全站 Nginx 邊界。`
+              }}
+            </p>
+          </div>
+        </template>
+
+        <!-- Active Red Alert + Big Bilingual Defense Playbook -->
+        <template v-else>
+          <div class="ra-top-strip">
+            <div class="ra-badges">
+              <span class="ra-badge-live mono" :class="{ 'is-drill': activeIntrusionAlert.isDrill }">
+                <span class="ra-blink-dot"></span>
+                {{ activeIntrusionAlert.isDrill ? 'DRILL MODE · 防禦演習' : 'LIVE CRITICAL INTRUSION · 真實入侵' }}
+              </span>
+              <span class="ra-badge-sev mono">{{ activeIntrusionAlert.severity }}</span>
+              <span class="ra-badge-cat">{{ activeIntrusionAlert.category }}</span>
+            </div>
+
+            <div class="ra-controls">
+              <!-- Language Switcher: EN + Cantonese / Cantonese / English -->
+              <div class="seg-group" role="tablist" aria-label="防禦指示語言">
+                <button class="seg-btn" :class="{ active: alertLangMode === 'both' }" @click="alertLangMode = 'both'">
+                  EN + 廣東話
+                </button>
+                <button class="seg-btn" :class="{ active: alertLangMode === 'yue' }" @click="alertLangMode = 'yue'">
+                  廣東話
+                </button>
+                <button class="seg-btn" :class="{ active: alertLangMode === 'en' }" @click="alertLangMode = 'en'">
+                  English
+                </button>
+              </div>
+              <button
+                class="ghost-sm nowrap-btn"
+                :class="{ 'is-on': alertVoiceEnabled }"
+                @click="alertVoiceEnabled = !alertVoiceEnabled; if (!alertVoiceEnabled) stopAlertAudio()"
+              >
+                {{ alertVoiceEnabled ? '🗣️ 語音：開' : '🗣️ 語音：關' }}
+              </button>
+              <button class="ghost-sm nowrap-btn" @click="replayIntrusionAudio">🔊 重播警報</button>
+              <button class="ghost-sm nowrap-btn" @click="stopAlertAudio">🔇 靜音</button>
+              <button class="ghost-sm nowrap-btn" @click="dismissIntrusionAlert">✕ 解除 (Esc)</button>
+            </div>
+          </div>
+
+          <!-- BIG HEADLINES (English + Cantonese) -->
+          <div class="ra-hero">
+            <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="ra-title-en mono">
+              {{ activeIntrusionAlert.headlineEn }}
+            </div>
+            <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'" class="ra-title-yue">
+              🚨 {{ activeIntrusionAlert.headlineYue }}
+            </div>
+            <div class="ra-telemetry mono">
+              <span><strong>SOURCE IP:</strong> {{ activeIntrusionAlert.ip }}</span>
+              <span><strong>ORIGIN:</strong> {{ activeIntrusionAlert.geoLabel }}</span>
+              <span><strong>VECTOR:</strong> {{ activeIntrusionAlert.method }} {{ activeIntrusionAlert.path }}</span>
+            </div>
+          </div>
+
+          <!-- Drill Scenario Switcher (only shown in Drill Mode) -->
+          <div v-if="activeIntrusionAlert.isDrill" class="ra-drill-bar">
+            <span class="small muted mono">切換演習情境：</span>
+            <button
+              v-for="sc in INTRUSION_DRILL_SCENARIOS"
+              :key="sc.key"
+              class="ghost-sm nowrap-btn"
+              :class="{ 'is-on': activeIntrusionAlert.scenarioKey === sc.key }"
+              @click="triggerIntrusionDrill(sc.key)"
+            >
+              {{ sc.label }}
+            </button>
+          </div>
+
+          <!-- BIG TYPOGRAPHY DEFENSE PLAYBOOK (大字如何防禦 · EN + 廣東話) -->
+          <div class="ra-defense-header">
+            <span class="ra-defense-kicker mono">
+              {{
+                alertLangMode === 'en'
+                  ? 'IMMEDIATE DEFENSE PROTOCOL · FOLLOW THESE 3 STEPS'
+                  : alertLangMode === 'yue'
+                    ? '緊急防禦大字指南 · 請即刻跟足以下 3 步防禦'
+                    : 'IMMEDIATE DEFENSE PROTOCOL · 緊急防禦大字指南（英文 + 廣東話）'
+              }}
+            </span>
+          </div>
+
+          <div class="ra-steps-grid">
+            <div v-for="step in activeIntrusionAlert.steps" :key="step.code" class="ra-step-card">
+              <div class="ra-step-code mono">{{ step.code }}</div>
+              <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'" class="ra-step-block ra-yue">
+                <div class="ra-lang-pill ra-pill-yue">廣東話</div>
+                <div class="ra-big-title">{{ step.yueTitle }}</div>
+                <div class="ra-big-body">{{ step.yueAction }}</div>
+              </div>
+              <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="ra-step-block ra-en">
+                <div class="ra-lang-pill ra-pill-en mono">ENGLISH</div>
+                <div class="ra-big-title-en mono">{{ step.enTitle }}</div>
+                <div class="ra-big-body-en">{{ step.enAction }}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Immediate Node 0 Action Bar -->
+          <div class="ra-footer-actions">
+            <template v-if="activeIntrusionAlert.isDrill">
+              <button class="ra-btn-shield nowrap-btn" @click="executeAlertDefenseAction('drill-neutralize')">
+                🛡️ 演習通關：模擬啟動光盾攔截（Neutralize Drill Threat）
+              </button>
+              <button class="btn-outline nowrap-btn" @click="executeAlertDefenseAction('goto-patches')">
+                ❖ 檢視虛擬補丁護盾
+              </button>
+              <button class="ghost-sm nowrap-btn" @click="dismissIntrusionAlert">
+                結束演習 (Esc)
+              </button>
+            </template>
+            <template v-else>
+              <button
+                class="ra-btn-danger nowrap-btn"
+                :disabled="manualBusy"
+                @click="executeAlertDefenseAction('block-1h')"
+              >
+                🔒 立即封鎖 {{ activeIntrusionAlert.ip }}（1 小時）· Block 1H
+              </button>
+              <button
+                class="ra-btn-perm nowrap-btn"
+                :disabled="manualBusy"
+                @click="executeAlertDefenseAction('block-perm')"
+              >
+                ♾️ 立即永久封鎖 {{ activeIntrusionAlert.ip }} · Ban Forever
+              </button>
+              <button class="btn-outline nowrap-btn" @click="executeAlertDefenseAction('goto-patches')">
+                ❖ 前往虛擬補丁護盾
+              </button>
+              <button class="ghost-sm nowrap-btn" @click="dismissIntrusionAlert">
+                0 號節點已知悉・關閉警報
+              </button>
+            </template>
+          </div>
+        </template>
+      </div>
+    </div>
+
     <!-- Quick Manual IP Block Modal (from Sidebar "+ 手動封鎖 IP") -->
     <div v-if="showQuickBlockModal" class="modal-backdrop" @click.self="showQuickBlockModal = false">
       <div class="modal-box">
@@ -4602,6 +4979,419 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   max-height: 62vh;
   font-size: 0.84rem;
   white-space: pre-wrap;
+}
+
+/* Futuristic Red Intrusion Alert + Big Bilingual Defense HUD */
+.alert-drill-btn {
+  border-color: rgba(255, 42, 85, 0.55) !important;
+  color: #ff9bb0 !important;
+  background: rgba(255, 42, 85, 0.14) !important;
+  font-weight: 700;
+}
+.alert-drill-btn:hover {
+  background: rgba(255, 42, 85, 0.28) !important;
+  box-shadow: 0 0 18px rgba(255, 42, 85, 0.42);
+  color: #fff !important;
+}
+.red-alert-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(16, 3, 7, 0.86);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 46px 20px;
+  overflow-y: auto;
+  animation: raFadeIn 0.22s ease-out;
+}
+.red-alert-overlay.is-neutralized {
+  background: rgba(3, 18, 15, 0.88);
+}
+@keyframes raFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ra-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 120px rgba(255, 24, 62, 0.72), inset 0 0 28px rgba(255, 36, 72, 0.85);
+  animation: raVignettePulse 1.1s ease-in-out infinite;
+}
+.red-alert-overlay.is-neutralized .ra-vignette {
+  box-shadow: inset 0 0 120px rgba(0, 255, 213, 0.55), inset 0 0 24px rgba(45, 212, 126, 0.75);
+  animation: none;
+}
+@keyframes raVignettePulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.38; }
+}
+.ra-scanbeam {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 90px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(255, 38, 76, 0.22) 50%,
+    rgba(255, 110, 130, 0.45) 52%,
+    transparent 100%
+  );
+  animation: raScanDown 2.6s linear infinite;
+}
+.red-alert-overlay.is-neutralized .ra-scanbeam {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 255, 213, 0.2) 50%,
+    rgba(0, 255, 213, 0.45) 52%,
+    transparent 100%
+  );
+}
+@keyframes raScanDown {
+  0% { top: -110px; }
+  100% { top: 100vh; }
+}
+.ra-hazard-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #ffe3e8;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(220, 20, 56, 0.88) 0px,
+    rgba(220, 20, 56, 0.88) 18px,
+    rgba(30, 5, 10, 0.94) 18px,
+    rgba(30, 5, 10, 0.94) 36px
+  );
+  border-bottom: 1px solid rgba(255, 68, 98, 0.7);
+  z-index: 2;
+}
+.red-alert-overlay.is-neutralized .ra-hazard-bar {
+  color: #d7fff6;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(12, 150, 112, 0.88) 0px,
+    rgba(12, 150, 112, 0.88) 18px,
+    rgba(4, 24, 20, 0.94) 18px,
+    rgba(4, 24, 20, 0.94) 36px
+  );
+  border-color: rgba(0, 255, 213, 0.65);
+}
+.ra-hazard-top { top: 0; }
+.ra-hazard-bottom {
+  bottom: 0;
+  border-bottom: none;
+  border-top: 1px solid rgba(255, 68, 98, 0.7);
+}
+.ra-hazard-bar span {
+  display: inline-block;
+  padding-left: 24px;
+  animation: raTickerScroll 16s linear infinite;
+}
+@keyframes raTickerScroll {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-35%); }
+}
+.ra-card {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  max-width: 1180px;
+  max-height: calc(100vh - 84px);
+  overflow-y: auto;
+  background: linear-gradient(160deg, rgba(28, 7, 13, 0.96) 0%, rgba(12, 6, 10, 0.97) 100%);
+  border: 2px solid rgba(255, 42, 85, 0.78);
+  border-radius: 16px;
+  padding: 22px 26px;
+  box-shadow:
+    0 0 60px rgba(255, 28, 66, 0.38),
+    inset 0 0 36px rgba(255, 36, 72, 0.14);
+}
+.red-alert-overlay.is-neutralized .ra-card {
+  background: linear-gradient(160deg, rgba(5, 28, 24, 0.97) 0%, rgba(7, 16, 15, 0.97) 100%);
+  border-color: rgba(0, 255, 213, 0.82);
+  box-shadow: 0 0 70px rgba(0, 255, 213, 0.35);
+}
+.ra-top-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.ra-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ra-badge-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(255, 30, 68, 0.25);
+  border: 1px solid rgba(255, 70, 102, 0.8);
+  color: #ffd5dd;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+.ra-badge-live.is-drill {
+  background: rgba(245, 196, 81, 0.2);
+  border-color: rgba(245, 196, 81, 0.75);
+  color: #ffe7a3;
+}
+.ra-blink-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff2a55;
+  box-shadow: 0 0 12px #ff2a55;
+  animation: raDotBlink 0.7s ease-in-out infinite;
+}
+.ra-badge-live.is-drill .ra-blink-dot {
+  background: #f5c451;
+  box-shadow: 0 0 12px #f5c451;
+}
+@keyframes raDotBlink {
+  0%, 100% { opacity: 1; transform: scale(1.1); }
+  50% { opacity: 0.25; transform: scale(0.75); }
+}
+.ra-badge-sev {
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: #ff224a;
+  color: #fff;
+  font-size: 0.76rem;
+  font-weight: 900;
+}
+.ra-badge-cat {
+  color: #ffbeca;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+.ra-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ra-hero {
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: rgba(255, 24, 62, 0.11);
+  border: 1px solid rgba(255, 62, 96, 0.42);
+  margin-bottom: 14px;
+}
+.ra-title-en {
+  font-size: clamp(1.25rem, 2.3vw, 1.95rem);
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #ff6b86;
+  text-shadow: 0 0 22px rgba(255, 42, 85, 0.65);
+  line-height: 1.2;
+}
+.ra-title-yue {
+  font-size: clamp(1.55rem, 3vw, 2.4rem);
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 0 26px rgba(255, 42, 85, 0.75);
+  margin-top: 4px;
+  line-height: 1.2;
+}
+.ra-telemetry {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.85rem;
+  color: #ffced6;
+}
+.ra-telemetry strong {
+  color: #ff7b93;
+}
+.ra-drill-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(245, 196, 81, 0.08);
+  border: 1px dashed rgba(245, 196, 81, 0.42);
+}
+.ra-defense-header {
+  margin-bottom: 10px;
+}
+.ra-defense-kicker {
+  font-size: 0.84rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #00ffd5;
+  text-shadow: 0 0 12px rgba(0, 255, 213, 0.45);
+}
+.ra-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.ra-step-card {
+  background: rgba(10, 10, 16, 0.86);
+  border: 1px solid rgba(255, 78, 108, 0.44);
+  border-top: 3px solid #ff335c;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ra-step-code {
+  font-size: 0.78rem;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #ff6b86;
+}
+.ra-step-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ra-step-block.ra-en {
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+.ra-lang-pill {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+.ra-pill-yue {
+  background: rgba(255, 93, 58, 0.22);
+  border: 1px solid rgba(255, 93, 58, 0.55);
+  color: #ffbeae;
+}
+.ra-pill-en {
+  background: rgba(0, 245, 196, 0.16);
+  border: 1px solid rgba(0, 245, 196, 0.45);
+  color: #88fff0;
+}
+.ra-big-title {
+  font-size: 1.24rem;
+  font-weight: 900;
+  color: #ffffff;
+  line-height: 1.3;
+}
+.ra-big-body {
+  font-size: 1.02rem;
+  font-weight: 600;
+  color: #f3dbe0;
+  line-height: 1.48;
+}
+.ra-big-title-en {
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: #9effef;
+  letter-spacing: 0.03em;
+  line-height: 1.3;
+}
+.ra-big-body-en {
+  font-size: 0.94rem;
+  font-weight: 500;
+  color: #d4e4e8;
+  line-height: 1.45;
+}
+.ra-footer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.ra-btn-shield {
+  padding: 11px 20px;
+  border-radius: 10px;
+  border: 1px solid #00ffd5;
+  background: linear-gradient(135deg, #0ea881 0%, #067861 100%);
+  color: #fff;
+  font-size: 0.98rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 0 22px rgba(0, 255, 213, 0.34);
+}
+.ra-btn-shield:hover { filter: brightness(1.12); }
+.ra-btn-danger {
+  padding: 11px 18px;
+  border-radius: 10px;
+  border: 1px solid #ff6b4a;
+  background: linear-gradient(135deg, #f0512c 0%, #c72c1c 100%);
+  color: #fff;
+  font-size: 0.96rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 0 20px rgba(240, 81, 44, 0.42);
+}
+.ra-btn-perm {
+  padding: 11px 18px;
+  border-radius: 10px;
+  border: 1px solid #ff3b6b;
+  background: linear-gradient(135deg, #d91c48 0%, #8f0f2e 100%);
+  color: #fff;
+  font-size: 0.96rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 0 22px rgba(255, 36, 84, 0.48);
+}
+.ra-neutralized-box {
+  text-align: center;
+  padding: 36px 20px;
+}
+.ra-neutral-icon {
+  font-size: 3.4rem;
+  margin-bottom: 10px;
+}
+.ra-neutral-en {
+  font-size: clamp(1.3rem, 2.4vw, 2rem);
+  font-weight: 900;
+  color: #00ffd5;
+  letter-spacing: 0.1em;
+  text-shadow: 0 0 24px rgba(0, 255, 213, 0.65);
+}
+.ra-neutral-yue {
+  font-size: clamp(1.6rem, 3vw, 2.4rem);
+  font-weight: 900;
+  color: #ffffff;
+  margin-top: 8px;
+}
+.ra-neutral-sub {
+  margin-top: 12px;
+  font-size: 1rem;
+  color: #b7f2e5;
+}
+@media (max-width: 960px) {
+  .ra-steps-grid { grid-template-columns: 1fr; }
 }
 
 /* Quick Block Modal */

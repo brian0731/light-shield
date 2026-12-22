@@ -1,0 +1,432 @@
+/**
+ * Light Shield · Futuristic Red Alert Sound Synthesizer, Bilingual (EN + Cantonese) Voice Announcer,
+ * and Context-Aware Intrusion Defense Playbooks.
+ *
+ * Pure Web Audio API + SpeechSynthesis (zero external audio asset dependencies, instant rollback/mute).
+ */
+
+export type AlertLangMode = 'both' | 'yue' | 'en'
+
+export interface DefenseStep {
+  code: string
+  enTitle: string
+  enAction: string
+  yueTitle: string
+  yueAction: string
+}
+
+export interface IntrusionAlertPayload {
+  id: string
+  isDrill: boolean
+  scenarioKey: string
+  ip: string
+  geoLabel: string
+  geoLat?: number | null
+  geoLon?: number | null
+  method: string
+  path: string
+  category: string
+  severity: string
+  headlineEn: string
+  headlineYue: string
+  summaryEn: string
+  summaryYue: string
+  steps: DefenseStep[]
+  voiceEn: string
+  voiceYue: string
+  triggeredAt: string
+}
+
+export const INTRUSION_DRILL_SCENARIOS: Array<{
+  key: string
+  label: string
+  ip: string
+  geoLabel: string
+  geoLat: number
+  geoLon: number
+  method: string
+  path: string
+  category: string
+  severity: string
+}> = [
+  {
+    key: 'rce-php',
+    label: 'PHP / RCE 遠端執行入侵演習',
+    ip: '203.0.113.66',
+    geoLabel: 'Frankfurt, Germany [DRILL]',
+    geoLat: 50.11,
+    geoLon: 8.68,
+    method: 'POST',
+    path: '/index.php?%AD-d+allow_url_include=1',
+    category: 'PHP-CGI / RCE 遠端程式碼執行',
+    severity: 'CRITICAL'
+  },
+  {
+    key: 'sqli-dump',
+    label: 'MySQL 拖庫注入入侵演習',
+    ip: '198.51.100.44',
+    geoLabel: 'Ashburn, United States [DRILL]',
+    geoLat: 39.04,
+    geoLon: -77.49,
+    method: 'GET',
+    path: "/api/items?id=1 UNION SELECT LOAD_FILE('/etc/passwd')",
+    category: 'MySQL SQLi 機密資料外洩',
+    severity: 'CRITICAL'
+  },
+  {
+    key: 'node-bypass',
+    label: 'Node.js / Next.js 驗證繞過演習',
+    ip: '192.0.2.88',
+    geoLabel: 'Singapore, Singapore [DRILL]',
+    geoLat: 1.35,
+    geoLon: 103.82,
+    method: 'GET',
+    path: '/admin (Header: x-middleware-subrequest)',
+    category: 'CVE-2025-29927 身分驗證繞過',
+    severity: 'CRITICAL'
+  },
+  {
+    key: 'ssh-brute',
+    label: 'SSH Root 暴力入侵演習',
+    ip: '203.0.113.109',
+    geoLabel: 'Tokyo, Japan [DRILL]',
+    geoLat: 35.68,
+    geoLon: 139.69,
+    method: 'SSH',
+    path: '/ssh/auth (root brute-force)',
+    category: 'Linux SSH 暴力破解入侵',
+    severity: 'CRITICAL'
+  }
+]
+
+/**
+ * Build large-typography English + Cantonese defense steps tailored to the attack type.
+ */
+export function buildIntrusionAlertPayload(input: {
+  id?: string
+  isDrill: boolean
+  scenarioKey?: string
+  ip: string
+  geoLabel?: string
+  geoLat?: number | null
+  geoLon?: number | null
+  method?: string
+  path?: string
+  category?: string
+  severity?: string
+}): IntrusionAlertPayload {
+  const ip = input.ip || '0.0.0.0'
+  const method = input.method || 'GET'
+  const reqPath = input.path || '/'
+  const category = input.category || '高危入侵威脅'
+  const raw = `${category} ${reqPath} ${method}`.toLowerCase()
+
+  let steps: DefenseStep[]
+  let summaryEn = `Critical intrusion vector (${category}) targeting ${method} ${reqPath} from ${ip}.`
+  let summaryYue = `偵測到來自 ${ip} 嘅高危攻擊（${category}），目標路徑：${method} ${reqPath}。`
+  let voiceEn = `Red Alert. Critical intrusion detected from ${ip}. Isolate attacker IP and activate Light Shield virtual patch immediately.`
+  let voiceYue = `紅色警報！偵測到高危入侵威脅，請立即封鎖攻擊來源 IP，並啟動光盾虛擬補丁防禦！`
+
+  if (/sql|load_file|outfile|union\s+select|mysql/.test(raw)) {
+    steps = [
+      {
+        code: 'STEP 01',
+        yueTitle: '即刻封鎖攻擊 IP 切斷資料庫探測',
+        yueAction: `即刻按下方「永久／1小時封鎖」封死 ${ip}，同步寫入全站 Nginx 黑名單，唔好俾佢繼續拖庫！`,
+        enTitle: 'BLOCK ATTACKER IP AT NGINX EDGE',
+        enAction: `Immediately ban ${ip} (1H or Permanent) and sync full-server Nginx blocklist to stop SQL exfiltration.`
+      },
+      {
+        code: 'STEP 02',
+        yueTitle: '確保 MySQL 虛擬補丁同 Prisma 參數化開啟',
+        yueAction: '確認「CVE-2024-21096 MySQL 入口阻斷」已啟用（403），並確保 MySQL 3306 只開內網同設 secure_file_priv=NULL。',
+        enTitle: 'VERIFY MYSQL VIRTUAL PATCH & ISOLATION',
+        enAction: 'Ensure CVE-2024-21096 Nginx virtual patch is ACTIVE (403), restrict port 3306 to internal network, and keep Prisma parameterized queries.'
+      },
+      {
+        code: 'STEP 03',
+        yueTitle: '核查慢查詢同敏感帳戶有無異常匯出',
+        yueAction: '檢查 MySQL 日誌同 Light Shield 審計鏈，確認無未授權下載或管理員帳號改動，必要時輪換資料庫密碼。',
+        enTitle: 'AUDIT DB LOGS & ROTATE CREDENTIALS',
+        enAction: 'Inspect MySQL logs and SHA-256 audit chain for data exfiltration; rotate DB credentials if any query succeeded.'
+      }
+    ]
+  } else if (/ssh|brute|auth/.test(raw)) {
+    steps = [
+      {
+        code: 'STEP 01',
+        yueTitle: '即刻封鎖爆破 IP 並檢查 SSH 防火牆',
+        yueAction: `先將 ${ip} 加入永久封鎖，並喺 aaPanel 安全頁將 SSH 22 埠收窄到只容許你嘅管理白名單 IP！`,
+        enTitle: 'ISOLATE SOURCE & LOCK DOWN SSH PORT',
+        enAction: `Permanently block ${ip} and restrict SSH port access in aaPanel Firewall strictly to your admin allowlist IP.`
+      },
+      {
+        code: 'STEP 02',
+        yueTitle: '停用密碼登入，強制改用 SSH Key',
+        yueAction: '檢查 /etc/ssh/sshd_config，設定 PasswordAuthentication no 同 PermitRootLogin prohibit-password。',
+        enTitle: 'ENFORCE SSH KEY-ONLY AUTHENTICATION',
+        enAction: 'Disable password login in sshd_config (PasswordAuthentication no) and require hardware/ED25519 SSH keys.'
+      },
+      {
+        code: 'STEP 03',
+        yueTitle: '即時核對最近登入紀錄',
+        yueAction: '執行 last -n 20 同檢查 ~/.ssh/authorized_keys，確認冇任何陌生公鑰或未授權登入紀錄。',
+        enTitle: 'VERIFY RECENT LOGINS & AUTHORIZED KEYS',
+        enAction: 'Run `last -n 20` and inspect `~/.ssh/authorized_keys` to confirm zero unauthorized shell access.'
+      }
+    ]
+  } else if (/middleware|node|nuxt|next|29927|__proto__/.test(raw)) {
+    steps = [
+      {
+        code: 'STEP 01',
+        yueTitle: '即刻封鎖攻擊 IP 並啟動 Node.js 光盾',
+        yueAction: `即刻封鎖 ${ip}，同時確認「CVE-2025-29927 x-middleware-subrequest」虛擬補丁已生效，第 1 毫秒回 403！`,
+        enTitle: 'BLOCK IP & ENFORCE HEADER VIRTUAL PATCH',
+        enAction: `Ban ${ip} now and confirm CVE-2025-29927 header block is ACTIVE in nginx-virtual-patches-nodejs.conf (403 at edge).`
+      },
+      {
+        code: 'STEP 02',
+        yueTitle: '檢查站點 extension/ 防重寫掛載',
+        yueAction: '確認所有 Node.js 站點（aiecohk / good_price_nuxt / lifebuoy 等）都已掛載 light-shield-vpatch.conf，防止 rebuild 遺失。',
+        enTitle: 'CONFIRM REBUILD-SAFE EXTENSION MOUNT',
+        enAction: 'Verify all Node.js vhosts load light-shield-vpatch.conf via aaPanel extension/ directory so rebuilds never drop rules.'
+      },
+      {
+        code: 'STEP 03',
+        yueTitle: '升級 Node.js 與框架至最新修補版',
+        yueAction: '查核 Nuxt / Next.js 與 Node.js 版本並更新，檢查管理員 Session 同 API Token 有冇異常存取。',
+        enTitle: 'PATCH RUNTIME & AUDIT ADMIN SESSIONS',
+        enAction: 'Upgrade Node.js and SSR frameworks to patched releases and review admin session logs for unauthorized bypass.'
+      }
+    ]
+  } else {
+    steps = [
+      {
+        code: 'STEP 01',
+        yueTitle: '即刻一鍵封鎖攻擊 IP・全站切斷連線',
+        yueAction: `立即按下方封鎖 ${ip}（1 小時或永久），同步寫入全伺服器 Nginx 黑名單，即刻中斷所有惡意請求！`,
+        enTitle: 'ISOLATE & BAN ATTACKER IP IMMEDIATELY',
+        enAction: `Block ${ip} (1H or Permanent) right now to sync full-server Nginx deny rules across all hosted sites.`
+      },
+      {
+        code: 'STEP 02',
+        yueTitle: '啟動對應 AI 虛擬補丁・第 1 毫秒攔截 403',
+        yueAction: '進入「❖ 虛擬補丁護盾」核准相關 CVE 入口規則（PHP 安全版／Node 版自動分流），令同類漏洞載荷觸唔到後端！',
+        enTitle: 'ACTIVATE AI VIRTUAL PATCH AT 1ST PACKET',
+        enAction: 'Approve matching Nginx Virtual Patch rules (auto-split Node/PHP) so exploit payloads get dropped with 403 before reaching app code.'
+      },
+      {
+        code: 'STEP 03',
+        yueTitle: '核查網站目錄與升級 PHP / 系統套件',
+        yueAction: '檢查網站目錄有冇異常新建 .php 後門檔、核對 .env 密鑰冇外洩，並安排升級 aaPanel PHP / Node.js 到最新修補版本。',
+        enTitle: 'INSPECT FOR WEBSHELLS & UPGRADE RUNTIME',
+        enAction: 'Scan web roots for unexpected files, verify .env secrets were not exposed, and upgrade PHP / Node.js to the latest patched build.'
+      }
+    ]
+  }
+
+  return {
+    id: input.id || `alert_${Date.now()}`,
+    isDrill: Boolean(input.isDrill),
+    scenarioKey: input.scenarioKey || 'live',
+    ip,
+    geoLabel: input.geoLabel || '定位追蹤中',
+    geoLat: input.geoLat ?? null,
+    geoLon: input.geoLon ?? null,
+    method,
+    path: reqPath,
+    category,
+    severity: String(input.severity || 'CRITICAL').toUpperCase(),
+    headlineEn: input.isDrill
+      ? 'RED ALERT DRILL · INTRUSION SIMULATION'
+      : 'RED ALERT · CRITICAL INTRUSION DETECTED',
+    headlineYue: input.isDrill
+      ? '紅色警報演習 · 模擬高危入侵攻防演練'
+      : '紅色警報 · 偵測到高危入侵攻擊！',
+    summaryEn,
+    summaryYue,
+    steps,
+    voiceEn: input.isDrill ? `Drill mode. ${voiceEn}` : voiceEn,
+    voiceYue: input.isDrill ? `防禦演習開始。${voiceYue}` : voiceYue,
+    triggeredAt: new Date().toISOString()
+  }
+}
+
+let activeAudioCtx: AudioContext | null = null
+let sirenTimeoutIds: number[] = []
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null
+  const Ctor = (window as any).AudioContext || (window as any).webkitAudioContext
+  if (!Ctor) return null
+  if (!activeAudioCtx || activeAudioCtx.state === 'closed') {
+    activeAudioCtx = new Ctor()
+  }
+  if (activeAudioCtx && activeAudioCtx.state === 'suspended') {
+    activeAudioCtx.resume().catch(() => {})
+  }
+  return activeAudioCtx
+}
+
+export function stopAlertAudio() {
+  for (const id of sirenTimeoutIds) {
+    window.clearTimeout(id)
+  }
+  sirenTimeoutIds = []
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Synthesize a futuristic multi-layered sci-fi Red Alert klaxon (3 rhythmic pulses + sub-bass + HUD ping).
+ */
+export function playRedAlertSiren(pulses = 3) {
+  const ctx = getAudioContext()
+  if (!ctx) return
+
+  const now = ctx.currentTime + 0.03
+  for (let i = 0; i < pulses; i++) {
+    const t0 = now + i * 0.72
+
+    // 1. Sub-bass impact pulse
+    const subOsc = ctx.createOscillator()
+    const subGain = ctx.createGain()
+    subOsc.type = 'sine'
+    subOsc.frequency.setValueAtTime(92, t0)
+    subOsc.frequency.exponentialRampToValueAtTime(42, t0 + 0.32)
+    subGain.gain.setValueAtTime(0.001, t0)
+    subGain.gain.linearRampToValueAtTime(0.24, t0 + 0.03)
+    subGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.36)
+    subOsc.connect(subGain).connect(ctx.destination)
+    subOsc.start(t0)
+    subOsc.stop(t0 + 0.38)
+
+    // 2. Futuristic dual-detuned cyber klaxon sweep through resonant low-pass filter
+    const filter = ctx.createBiquadFilter()
+    filter.type = 'lowpass'
+    filter.frequency.setValueAtTime(1400, t0)
+    filter.frequency.exponentialRampToValueAtTime(2800, t0 + 0.24)
+    filter.frequency.exponentialRampToValueAtTime(900, t0 + 0.56)
+    filter.Q.value = 4.5
+
+    const masterGain = ctx.createGain()
+    masterGain.gain.setValueAtTime(0.001, t0)
+    masterGain.gain.linearRampToValueAtTime(0.14, t0 + 0.05)
+    masterGain.gain.setValueAtTime(0.13, t0 + 0.36)
+    masterGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.58)
+    filter.connect(masterGain).connect(ctx.destination)
+
+    const oscA = ctx.createOscillator()
+    oscA.type = 'sawtooth'
+    oscA.frequency.setValueAtTime(480, t0)
+    oscA.frequency.exponentialRampToValueAtTime(840, t0 + 0.24)
+    oscA.frequency.exponentialRampToValueAtTime(560, t0 + 0.54)
+    oscA.connect(filter)
+    oscA.start(t0)
+    oscA.stop(t0 + 0.6)
+
+    const oscB = ctx.createOscillator()
+    oscB.type = 'triangle'
+    oscB.frequency.setValueAtTime(486, t0)
+    oscB.frequency.exponentialRampToValueAtTime(852, t0 + 0.24)
+    oscB.frequency.exponentialRampToValueAtTime(566, t0 + 0.54)
+    oscB.connect(filter)
+    oscB.start(t0)
+    oscB.stop(t0 + 0.6)
+
+    // 3. Crisp sci-fi HUD targeting chime at end of each pulse
+    const ping = ctx.createOscillator()
+    const pingGain = ctx.createGain()
+    ping.type = 'sine'
+    ping.frequency.setValueAtTime(1560, t0 + 0.44)
+    ping.frequency.setValueAtTime(2080, t0 + 0.5)
+    pingGain.gain.setValueAtTime(0.001, t0 + 0.44)
+    pingGain.gain.linearRampToValueAtTime(0.07, t0 + 0.46)
+    pingGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.62)
+    ping.connect(pingGain).connect(ctx.destination)
+    ping.start(t0 + 0.44)
+    ping.stop(t0 + 0.64)
+  }
+}
+
+/**
+ * Ascending holographic emerald shield-engaged chime when threat is neutralized.
+ */
+export function playDefenseEngagedSound() {
+  const ctx = getAudioContext()
+  if (!ctx) return
+  const now = ctx.currentTime + 0.02
+  const notes = [523.25, 659.25, 783.99, 1046.5] // C5, E5, G5, C6
+  notes.forEach((freq, idx) => {
+    const t0 = now + idx * 0.075
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'triangle'
+    osc.frequency.setValueAtTime(freq, t0)
+    gain.gain.setValueAtTime(0.001, t0)
+    gain.gain.linearRampToValueAtTime(0.12, t0 + 0.02)
+    gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.42)
+    osc.connect(gain).connect(ctx.destination)
+    osc.start(t0)
+    osc.stop(t0 + 0.45)
+  })
+}
+
+function pickBestVoice(voices: SpeechSynthesisVoice[], langPrefixes: string[]) {
+  for (const prefix of langPrefixes) {
+    const lower = prefix.toLowerCase()
+    const found = voices.find((v) => v.lang.toLowerCase().startsWith(lower))
+    if (found) return found
+  }
+  return null
+}
+
+/**
+ * Speak short tactical voice alerts in Cantonese (zh-HK) and/or English via browser SpeechSynthesis.
+ */
+export function speakBilingualAlert(
+  payload: Pick<IntrusionAlertPayload, 'voiceEn' | 'voiceYue'>,
+  langMode: AlertLangMode = 'both'
+) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+  try {
+    const synth = window.speechSynthesis
+    synth.cancel()
+    const voices = synth.getVoices?.() || []
+
+    const queue: Array<{ text: string; lang: string; prefixes: string[]; rate: number }> = []
+    if (langMode === 'both' || langMode === 'yue') {
+      queue.push({
+        text: payload.voiceYue,
+        lang: 'zh-HK',
+        prefixes: ['zh-hk', 'yue', 'zh-tw', 'zh'],
+        rate: 1.06
+      })
+    }
+    if (langMode === 'both' || langMode === 'en') {
+      queue.push({
+        text: payload.voiceEn,
+        lang: 'en-US',
+        prefixes: ['en-us', 'en-gb', 'en'],
+        rate: 1.04
+      })
+    }
+
+    for (const item of queue) {
+      const utter = new SpeechSynthesisUtterance(item.text)
+      utter.lang = item.lang
+      utter.rate = item.rate
+      utter.pitch = 1.0
+      const voice = pickBestVoice(voices, item.prefixes)
+      if (voice) utter.voice = voice
+      synth.speak(utter)
+    }
+  } catch {
+    // non-fatal if browser blocks or lacks speech synthesis
+  }
+}
