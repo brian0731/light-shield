@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ThreatMapFxEngine, type FxInterceptEvent } from '~/utils/threatMapFx'
+
 type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'patches' | 'intel' | 'reports' | 'vault'
 
 const activeView = ref<NavView>('dashboard')
@@ -19,16 +21,26 @@ const hoveredMapPoint = ref<any>(null)
 const hoveredBucketIdx = ref<number | null>(null)
 const sidebarOpenMobile = ref(false)
 
-// Google Maps Dark Security Style state
+// Google Maps Dark Security Style + 60fps Holographic Cyber-Defense FX state
 const googleMapEl = ref<HTMLElement | null>(null)
+const svgMapEl = ref<SVGSVGElement | null>(null)
+const cyberCanvasEl = ref<HTMLCanvasElement | null>(null)
 const mapEngine = ref<'google' | 'svg'>('google')
 const mapExpanded = ref(false)
 const googleMapReady = ref(false)
 const googleMapError = ref('')
+const cyberFxEnabled = ref(true)
+const sessionInterceptCount = ref(0)
+const interceptTicker = ref<FxInterceptEvent[]>([])
 let gmapInstance: any = null
+let gmapProjectionOverlay: any = null
 let gmapOverlays: any[] = []
 let gmapHotspotCircles: Array<{ circle: any; baseRadius: number }> = []
 let gmapLoadPromise: Promise<any> | null = null
+let fxEngine: ThreatMapFxEngine | null = null
+let fxResizeObserver: ResizeObserver | null = null
+let liveFeedHydrated = false
+const seenLiveFeedIds = new Set<string>()
 
 const GOOGLE_MAP_DARK_STYLE = [
   { elementType: 'geometry', stylers: [{ color: '#161a23' }] },
@@ -1162,27 +1174,30 @@ function renderGoogleMapOverlays() {
       zIndex: 30
     })
 
-    // Geodesic dashed attack trajectory to HK Origin
-    const lineSymbol = {
-      path: 'M 0,-1 0,1',
-      strokeOpacity: 0.72,
-      strokeColor: '#ff6640',
-      scale: 2.2
+    // Geodesic dashed attack trajectory to HK Origin (shown when 60fps Cyber FX overlay is disabled)
+    let arcLine: any = null
+    if (!cyberFxEnabled.value) {
+      const lineSymbol = {
+        path: 'M 0,-1 0,1',
+        strokeOpacity: 0.72,
+        strokeColor: '#ff6640',
+        scale: 2.2
+      }
+      arcLine = new gmaps.Polyline({
+        map: gmapInstance,
+        path: [pos, srvPos],
+        geodesic: true,
+        strokeOpacity: 0,
+        icons: [
+          {
+            icon: lineSymbol,
+            offset: '0',
+            repeat: '14px'
+          }
+        ],
+        clickable: false
+      })
     }
-    const arcLine = new gmaps.Polyline({
-      map: gmapInstance,
-      path: [pos, srvPos],
-      geodesic: true,
-      strokeOpacity: 0,
-      icons: [
-        {
-          icon: lineSymbol,
-          offset: '0',
-          repeat: '14px'
-        }
-      ],
-      clickable: false
-    })
 
     const onSelect = () => {
       hoveredMapPoint.value = pt
@@ -1200,7 +1215,8 @@ function renderGoogleMapOverlays() {
       if ((gmapInstance?.getZoom?.() || 2) < 6) gmapInstance.setZoom(6)
     })
 
-    gmapOverlays.push(outerCircle, coreMarker, arcLine)
+    gmapOverlays.push(outerCircle, coreMarker)
+    if (arcLine) gmapOverlays.push(arcLine)
     gmapHotspotCircles.push({ circle: outerCircle, baseRadius })
   }
 
@@ -1239,13 +1255,123 @@ async function initGoogleMapIfNeeded() {
       gmapInstance.addListener('zoom_changed', () => {
         updateCircleSizesForZoom()
       })
+      // Lightweight invisible OverlayView for pixel-perfect Geo -> Canvas projection at 60fps
+      if (gmapProjectionOverlay) {
+        try {
+          gmapProjectionOverlay.setMap(null)
+        } catch {
+          // ignore
+        }
+      }
+      class CyberProjectionOverlay extends gmaps.OverlayView {
+        onAdd() {}
+        draw() {}
+        onRemove() {}
+      }
+      gmapProjectionOverlay = new CyberProjectionOverlay()
+      gmapProjectionOverlay.setMap(gmapInstance)
     }
     googleMapReady.value = true
     renderGoogleMapOverlays()
+    syncCyberFxEngine()
   } catch (err: any) {
     googleMapError.value = err?.message || 'Google Maps 載入失敗，已切換離線暗黑地圖。'
     googleMapReady.value = false
   }
+}
+
+function projectGeoToFxCanvas(lat: number, lon: number): { x: number; y: number } | null {
+  if (typeof window === 'undefined') return null
+  if (useGoogleMap.value && gmapInstance && gmapProjectionOverlay) {
+    const gmaps = (window as any).google?.maps
+    const proj = gmapProjectionOverlay.getProjection?.()
+    if (gmaps && proj && typeof proj.fromLatLngToContainerPixel === 'function') {
+      const px = proj.fromLatLngToContainerPixel(new gmaps.LatLng(lat, lon))
+      if (px && Number.isFinite(px.x) && Number.isFinite(px.y)) {
+        return { x: px.x, y: px.y }
+      }
+    }
+    return null
+  }
+  const svgEl = svgMapEl.value
+  const canvasEl = cyberCanvasEl.value
+  if (!svgEl || !canvasEl) return null
+  const sRect = svgEl.getBoundingClientRect()
+  const cRect = canvasEl.getBoundingClientRect()
+  if (sRect.width <= 0 || sRect.height <= 0) return null
+  const p = projectGeo(lat, lon)
+  return {
+    x: sRect.left - cRect.left + (p.x / 800) * sRect.width,
+    y: sRect.top - cRect.top + (p.y / 380) * sRect.height
+  }
+}
+
+function destroyCyberFxEngine() {
+  if (fxResizeObserver) {
+    fxResizeObserver.disconnect()
+    fxResizeObserver = null
+  }
+  if (fxEngine) {
+    fxEngine.destroy()
+    fxEngine = null
+  }
+}
+
+function syncCyberFxEngine() {
+  if (typeof window === 'undefined') return
+  if (activeView.value !== 'dashboard') {
+    destroyCyberFxEngine()
+    return
+  }
+  nextTick(() => {
+    const canvas = cyberCanvasEl.value
+    if (!canvas) return
+    if (!fxEngine) {
+      fxEngine = new ThreatMapFxEngine(canvas, projectGeoToFxCanvas, (ev) => {
+        sessionInterceptCount.value++
+        interceptTicker.value = [ev, ...interceptTicker.value].slice(0, 3)
+      })
+      fxResizeObserver = new ResizeObserver(() => {
+        fxEngine?.resize()
+      })
+      fxResizeObserver.observe(canvas)
+    }
+    fxEngine.setProjector(projectGeoToFxCanvas)
+    fxEngine.setData(
+      {
+        label: projectedMap.value.server?.label || 'Hong Kong Origin Node',
+        lat: Number(projectedMap.value.server?.lat ?? 22.3193),
+        lon: Number(projectedMap.value.server?.lon ?? 114.1694)
+      },
+      projectedMap.value.points || []
+    )
+    fxEngine.setEnabled(cyberFxEnabled.value)
+    fxEngine.resize()
+    if (cyberFxEnabled.value) {
+      fxEngine.start()
+    }
+  })
+}
+
+function toggleCyberFx() {
+  cyberFxEnabled.value = !cyberFxEnabled.value
+  if (useGoogleMap.value && gmapInstance) {
+    renderGoogleMapOverlays()
+  }
+  syncCyberFxEngine()
+}
+
+function triggerCyberDemoPulse() {
+  if (!cyberFxEnabled.value) {
+    cyberFxEnabled.value = true
+    if (useGoogleMap.value && gmapInstance) {
+      renderGoogleMapOverlays()
+    }
+  }
+  syncCyberFxEngine()
+  nextTick(() => {
+    fxEngine?.triggerDemoWave()
+  })
 }
 
 function toggleMapExpanded() {
@@ -1255,6 +1381,7 @@ function toggleMapExpanded() {
     if (gmapInstance && gmaps?.event) {
       gmaps.event.trigger(gmapInstance, 'resize')
     }
+    fxEngine?.resize()
   })
 }
 
@@ -1319,16 +1446,63 @@ watch(
       initGoogleMapIfNeeded()
     } else {
       clearGoogleMapOverlays()
+      if (gmapProjectionOverlay) {
+        try {
+          gmapProjectionOverlay.setMap(null)
+        } catch {
+          // ignore
+        }
+        gmapProjectionOverlay = null
+      }
       gmapInstance = null
       googleMapReady.value = false
     }
+    syncCyberFxEngine()
   }
 )
 watch(projectedMap, () => {
   if (useGoogleMap.value && gmapInstance) {
     renderGoogleMapOverlays()
   }
+  syncCyberFxEngine()
 })
+watch(
+  () => monitorData.value.liveFeed,
+  (feed) => {
+    if (!Array.isArray(feed)) return
+    if (!liveFeedHydrated) {
+      for (const ev of feed) {
+        if (ev?.id) seenLiveFeedIds.add(String(ev.id))
+      }
+      liveFeedHydrated = true
+      return
+    }
+    for (const ev of feed) {
+      const id = String(ev?.id || '')
+      if (!id || seenLiveFeedIds.has(id)) continue
+      seenLiveFeedIds.add(id)
+      if (
+        ev.hybridAction !== 'ALLOW' &&
+        typeof ev.geoLat === 'number' &&
+        typeof ev.geoLon === 'number' &&
+        fxEngine &&
+        cyberFxEnabled.value
+      ) {
+        const isBlocked = ev.hybridAction === 'AUTO_TEMP_BLOCK' || Boolean(ev.isBlocked)
+        fxEngine.launchMissile({
+          fromLat: ev.geoLat,
+          fromLon: ev.geoLon,
+          fromLabel: ev.geoLabel || ev.ip,
+          ip: ev.ip,
+          severity: ev.severity || 'HIGH',
+          blocked: isBlocked,
+          statusLabel: isBlocked ? '⚡ 403 BLOCKED' : '👁️ NODE-0 REVIEW',
+          isDemo: Boolean(ev.isTest)
+        })
+      }
+    }
+  }
+)
 
 onMounted(async () => {
   await refreshAll()
@@ -1338,6 +1512,7 @@ onMounted(async () => {
   if (useGoogleMap.value) {
     initGoogleMapIfNeeded()
   }
+  syncCyberFxEngine()
   clockTimer = setInterval(() => {
     nowMs.value = Date.now()
   }, 1000)
@@ -1347,7 +1522,16 @@ onMounted(async () => {
 onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer)
   if (pollTimer) clearInterval(pollTimer)
+  destroyCyberFxEngine()
   clearGoogleMapOverlays()
+  if (gmapProjectionOverlay) {
+    try {
+      gmapProjectionOverlay.setMap(null)
+    } catch {
+      // ignore
+    }
+    gmapProjectionOverlay = null
+  }
   gmapInstance = null
 })
 </script>
@@ -1650,6 +1834,20 @@ onUnmounted(() => {
                 </div>
                 <div class="map-meta">
                   <span class="chip-dark">已定位 {{ projectedMap.points.length }} 熱點</span>
+                  <button
+                    class="ghost-sm cyber-pulse-btn nowrap-btn"
+                    title="發射一組帶 [DEMO] 標記的未來感攻擊與光盾攔截動畫（不影響真實日誌與統計）"
+                    @click="triggerCyberDemoPulse"
+                  >
+                    ⚡ 防禦動畫演練
+                  </button>
+                  <button
+                    class="ghost-sm nowrap-btn"
+                    :class="{ 'is-on': cyberFxEnabled }"
+                    @click="toggleCyberFx"
+                  >
+                    {{ cyberFxEnabled ? '✦ 光盾動畫：開' : '✦ 光盾動畫：關' }}
+                  </button>
                   <div v-if="overview.googleMaps?.configured && !googleMapError" class="seg-group">
                     <button class="seg-btn" :class="{ active: mapEngine === 'google' }" @click="mapEngine = 'google'">
                       Google Maps
@@ -1658,10 +1856,10 @@ onUnmounted(() => {
                       點陣圖
                     </button>
                   </div>
-                  <button class="ghost-sm" @click="toggleMapExpanded">
+                  <button class="ghost-sm nowrap-btn" @click="toggleMapExpanded">
                     {{ mapExpanded ? '⤡ 恢復雙欄' : '⛶ 放大全寬地圖' }}
                   </button>
-                  <button v-if="useGoogleMap" class="ghost-sm" @click="resetGoogleMapView">重設視角</button>
+                  <button v-if="useGoogleMap" class="ghost-sm nowrap-btn" @click="resetGoogleMapView">重設視角</button>
                 </div>
               </div>
 
@@ -1669,8 +1867,8 @@ onUnmounted(() => {
                 {{ googleMapError }}
               </div>
 
-              <!-- World Map Container: Google Maps Dark Style OR Offline Dark SVG Fallback -->
-              <div class="world-map-wrap" :class="{ 'is-gmap': useGoogleMap }">
+              <!-- World Map Container: Google Maps Dark Style OR Offline Dark SVG Fallback + 60fps Holographic Cyber-Shield FX -->
+              <div class="world-map-wrap" :class="{ 'is-gmap': useGoogleMap, 'is-cyber-fx': cyberFxEnabled }">
                 <div
                   v-if="useGoogleMap"
                   ref="googleMapEl"
@@ -1680,6 +1878,7 @@ onUnmounted(() => {
 
                 <svg
                   v-else
+                  ref="svgMapEl"
                   viewBox="0 0 800 380"
                   class="world-map-svg"
                   role="img"
@@ -1742,8 +1941,8 @@ onUnmounted(() => {
                     <path d="M 768,284 L 780,296 L 770,312 L 760,300 Z" />
                   </g>
 
-                  <!-- Animated attack arcs from hotspots to Hong Kong origin server -->
-                  <g fill="none">
+                  <!-- Animated attack arcs from hotspots to Hong Kong origin server (when 60fps canvas FX is off) -->
+                  <g v-if="!cyberFxEnabled" fill="none">
                     <path
                       v-for="pt in projectedMap.points"
                       :key="`arc-${pt.id}`"
@@ -1787,6 +1986,41 @@ onUnmounted(() => {
                     />
                   </g>
                 </svg>
+
+                <!-- 60fps Holographic Orbital Attack & Light-Shield Defense Canvas Overlay (non-blocking pointer-events: none) -->
+                <canvas
+                  v-show="cyberFxEnabled"
+                  ref="cyberCanvasEl"
+                  class="cyber-fx-canvas"
+                  aria-hidden="true"
+                ></canvas>
+
+                <!-- Futuristic Holographic Shield Telemetry HUD (Top-Left) -->
+                <div v-if="cyberFxEnabled" class="cyber-hud-top">
+                  <div class="cyber-hud-pill cyber-hud-shield">
+                    <span class="cyber-led"></span>
+                    <span class="mono">LIGHT SHIELD · FORCEFIELD ONLINE</span>
+                  </div>
+                  <div class="cyber-hud-pill mono">
+                    虛擬補丁 <strong>{{ overview.virtualPatches?.active ?? 0 }}</strong> · 全站封鎖 <strong>{{ overview.stats.activeBlocks }}</strong> · 攔截波 <strong>{{ sessionInterceptCount }}</strong>
+                  </div>
+                </div>
+
+                <!-- Real-Time Interception Feed Ticker (Bottom-Left) -->
+                <div v-if="cyberFxEnabled && interceptTicker.length" class="cyber-hud-ticker">
+                  <div
+                    v-for="item in interceptTicker.slice(0, 2)"
+                    :key="item.id"
+                    class="cyber-tick-row mono"
+                    :class="{ 'is-queued': item.mode === 'QUEUED' }"
+                  >
+                    <span class="cyber-tick-badge">{{ item.statusLabel }}</span>
+                    <span class="cyber-tick-origin">← {{ item.fromLabel }}</span>
+                    <span v-if="item.ip" class="cyber-tick-ip">[{{ item.ip }}]</span>
+                    <span v-if="item.isDemo" class="cyber-tick-demo">DEMO</span>
+                    <span class="cyber-tick-time">{{ item.time }}</span>
+                  </div>
+                </div>
 
                 <!-- Floating Map Tooltip / Empty Overlay -->
                 <div v-if="hoveredMapPoint" class="map-tooltip">
@@ -3534,7 +3768,7 @@ code {
 }
 
 /* World Map */
-.map-meta { display: flex; align-items: center; gap: 8px; }
+.map-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .world-map-wrap {
   position: relative;
   border-radius: 12px;
@@ -3543,6 +3777,154 @@ code {
   padding: 10px;
   margin-bottom: 16px;
   overflow: hidden;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+}
+.world-map-wrap.is-cyber-fx {
+  border-color: rgba(0, 245, 196, 0.28);
+  box-shadow:
+    inset 0 0 36px rgba(0, 245, 196, 0.06),
+    0 0 24px rgba(0, 245, 196, 0.08);
+}
+.world-map-wrap.is-cyber-fx::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 255, 213, 0.022) 0px,
+    rgba(0, 255, 213, 0.022) 1px,
+    transparent 1px,
+    transparent 4px
+  );
+}
+.cyber-fx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+.cyber-pulse-btn {
+  border-color: rgba(0, 245, 196, 0.42) !important;
+  color: #7efce4 !important;
+  background: rgba(0, 245, 196, 0.09) !important;
+}
+.cyber-pulse-btn:hover {
+  background: rgba(0, 245, 196, 0.2) !important;
+  box-shadow: 0 0 14px rgba(0, 245, 196, 0.28);
+}
+.cyber-hud-top {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 5;
+  pointer-events: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: calc(100% - 250px);
+}
+.cyber-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(5, 14, 18, 0.78);
+  border: 1px solid rgba(0, 245, 196, 0.3);
+  backdrop-filter: blur(6px);
+  font-size: 0.72rem;
+  color: #b7d7d4;
+  letter-spacing: 0.04em;
+}
+.cyber-hud-pill strong {
+  color: #00ffd5;
+}
+.cyber-hud-shield {
+  border-color: rgba(0, 255, 213, 0.5);
+  color: #96fff0;
+  font-weight: 700;
+  box-shadow: 0 0 14px rgba(0, 245, 196, 0.16);
+}
+.cyber-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #00ffd5;
+  box-shadow: 0 0 10px #00ffd5;
+  animation: cyberLedPulse 1.6s ease-in-out infinite;
+}
+@keyframes cyberLedPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+.cyber-hud-ticker {
+  position: absolute;
+  bottom: 36px;
+  left: 14px;
+  z-index: 5;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: min(560px, calc(100% - 28px));
+}
+.cyber-tick-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(5, 18, 20, 0.84);
+  border-left: 2.5px solid #00ffd5;
+  border-top: 1px solid rgba(0, 245, 196, 0.22);
+  border-right: 1px solid rgba(0, 245, 196, 0.22);
+  border-bottom: 1px solid rgba(0, 245, 196, 0.22);
+  backdrop-filter: blur(5px);
+  font-size: 0.72rem;
+  color: #d6f7f2;
+  animation: cyberTickIn 0.28s ease-out;
+}
+.cyber-tick-row.is-queued {
+  border-left-color: #f5c451;
+  border-color: rgba(245, 196, 81, 0.3);
+  color: #fde68a;
+}
+.cyber-tick-badge {
+  color: #00ffd5;
+  font-weight: 700;
+}
+.cyber-tick-row.is-queued .cyber-tick-badge {
+  color: #f5c451;
+}
+.cyber-tick-origin {
+  color: #f3f5fa;
+}
+.cyber-tick-ip {
+  color: #8f9bb3;
+}
+.cyber-tick-demo {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(245, 196, 81, 0.16);
+  border: 1px solid rgba(245, 196, 81, 0.4);
+  color: #f5c451;
+  font-size: 0.65rem;
+}
+.cyber-tick-time {
+  color: #6d7a94;
+  margin-left: auto;
+}
+@keyframes cyberTickIn {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.map-tooltip {
+  z-index: 8;
 }
 .world-map-wrap.is-gmap {
   padding: 0;
@@ -3621,6 +4003,7 @@ code {
   bottom: 10px;
   left: 12px;
   right: 12px;
+  z-index: 6;
   text-align: center;
   font-size: 0.76rem;
   color: var(--muted);

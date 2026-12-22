@@ -265,6 +265,8 @@ function buildMonitorTelemetry(
         category: ev.matchedRules?.[0]?.category || ev.aiAnalysis?.attackType || '一般流量',
         reasonZh: ev.reasonZh,
         geoLabel: geo?.label || '',
+        geoLat: geo?.resolved && typeof geo.lat === 'number' ? geo.lat : null,
+        geoLon: geo?.resolved && typeof geo.lon === 'number' ? geo.lon : null,
         isp: geo?.isp || '',
         isBlocked: Boolean(blk),
         permanent: Boolean(blk?.permanent),
