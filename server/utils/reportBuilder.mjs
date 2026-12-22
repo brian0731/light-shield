@@ -18,7 +18,12 @@ export function generateDualDailyReports(store, options = {}) {
   const auditIntegrity = store.verifyAuditLog()
   const recentAudit = store.readAuditLog(15)
 
-  const dayEvents = state.events.filter((e) => String(e.timestamp || '').startsWith(dateStr))
+  const dayEvents = state.events.filter((e) => {
+    const ts = String(e.timestamp || '')
+    if (ts.startsWith(dateStr)) return true
+    const parsed = new Date(ts)
+    return !Number.isNaN(parsed.getTime()) && formatLocalDate(parsed) === dateStr
+  })
   const eventsToUse = dayEvents.length > 0 ? dayEvents : state.events
 
   const totalChecked = eventsToUse.length

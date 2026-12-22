@@ -69,17 +69,16 @@ chown -R www:www /www/wwwroot/light-shield/data
 2. 在 **Site Directory / Password Access（密碼存取 / Basic Auth）** 為整個管理網域加上一組**管理員帳號密碼**（重要：避免陌生人直接打開你的 0 號節點儀表板！）。
 3. 在 Nginx 設定檔加入隱藏檔封鎖（參考 [`deploy/nginx-aapanel.conf`](nginx-aapanel.conf) 的 `location ~ /\. { deny all; }`）。
 
-### 步驟 6：設定每日自動產出雙報告（aaPanel Cron）
+### 步驟 6：設定每日 00:01 自動產出含日期雙報告（aaPanel Cron）
 1. 左側點 **Cron（計畫任務）** → 新增 **Shell Script**：
    - **名稱**：`Light Shield 每日雙報告`
-   - **執行週期**：每天 `23:55`
-   - **腳本內容**：
+   - **執行週期**：每天 **`00:01`**（00 時 01 分）
+   - **腳本內容**（會自動讀取 `.env` 的 `CRON_SECRET`，產出 `defense-YYYY-MM-DD.md` 與 `light-protocol-YYYY-MM-DD.md`）：
      ```bash
-     export SHIELD_URL="http://127.0.0.1:3030"
-     export CRON_SECRET="填入與.env完全相同的CRON_SECRET"
-     bash /www/wwwroot/light-shield/deploy/aapanel-daily-report.sh
+     bash /www/wwwroot/node/light-shield/deploy/aapanel-daily-report.sh
      ```
-2. 按一下該任務旁的 **Execute（立即執行）**，點 **Logs** 看到「今日雙報告產出完成」即代表排程成功！
+     > 若希望在 00:01 產出前一天日期的檔案，改寫為 `REPORT_DATE="$(date -d yesterday +%F)" bash /www/wwwroot/node/light-shield/deploy/aapanel-daily-report.sh`。
+2. 按一下該任務旁的 **Execute（立即執行）**，點 **Logs** 看到產出的 `.md` 檔案路徑即代表排程成功！
 
 ### 步驟 7（選用但強烈建議）：讓暫封名單生效到「整台伺服器所有網站／所有頁面」
 預設暫封只作用在 Light Shield 自身的應用層。若要讓被暫封的真實攻擊 IP（`PROD`）**在整台 aaPanel 伺服器的所有網站、所有頁面直接回傳 `403 Forbidden`**（同時絕不封鎖 `ADMIN_ALLOWLIST_IPS` 管理員與 `[TEST]` 模擬測試 IP）：

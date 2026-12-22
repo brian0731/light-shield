@@ -39,7 +39,9 @@ const GOOGLE_MAP_DARK_STYLE = [
 
 const overview = ref<any>(null)
 const latestReportData = ref<any>(null)
+const selectedReportDate = ref('')
 const activeReportTab = ref<'defense' | 'protocol'>('defense')
+const reportViewMode = ref<'preview' | 'raw'>('preview')
 const inspectResult = ref<any>(null)
 const busy = ref(false)
 const manualBusy = ref(false)
@@ -204,13 +206,152 @@ function switchView(v: NavView) {
   sidebarOpenMobile.value = false
 }
 
+function escapeHtml(text: string) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function formatInlineMarkdown(raw: string) {
+  let s = escapeHtml(raw)
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>')
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+  return s
+}
+
+/**
+ * Zero-dependency, XSS-safe Markdown-to-HTML renderer for Light Shield Daily Reports.
+ * Escapes all HTML entities first, then transforms headings, tables, blockquotes, lists, and rules.
+ */
+function renderSafeMarkdown(md?: string) {
+  if (!md) return ''
+  const lines = String(md).split(/\r?\n/)
+  const out: string[] = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+    const trimmed = line.trim()
+
+    if (!trimmed) {
+      i++
+      continue
+    }
+
+    // Horizontal rule
+    if (/^-{3,}$/.test(trimmed)) {
+      out.push('<hr />')
+      i++
+      continue
+    }
+
+    // Headings
+    const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/)
+    if (hMatch) {
+      const level = hMatch[1].length
+      out.push(`<h${level}>${formatInlineMarkdown(hMatch[2])}</h${level}>`)
+      i++
+      continue
+    }
+
+    // Blockquote
+    if (trimmed.startsWith('>')) {
+      const quoteLines: string[] = []
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(formatInlineMarkdown(lines[i].trim().replace(/^>\s?/, '')))
+        i++
+      }
+      out.push(`<blockquote>${quoteLines.join('<br />')}</blockquote>`)
+      continue
+    }
+
+    // GFM Table
+    if (
+      trimmed.startsWith('|') &&
+      i + 1 < lines.length &&
+      /^\|[\s:|-]+\|?$/.test(lines[i + 1].trim())
+    ) {
+      const parseCells = (row: string) =>
+        row
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim())
+
+      const headers = parseCells(lines[i])
+      const aligns = parseCells(lines[i + 1]).map((a) => {
+        if (a.startsWith(':') && a.endsWith(':')) return 'center'
+        if (a.endsWith(':')) return 'right'
+        return 'left'
+      })
+      i += 2
+
+      const bodyRows: string[][] = []
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        bodyRows.push(parseCells(lines[i]))
+        i++
+      }
+
+      const thead = headers
+        .map((h, idx) => `<th style="text-align:${aligns[idx] || 'left'}">${formatInlineMarkdown(h)}</th>`)
+        .join('')
+      const tbody = bodyRows
+        .map(
+          (cols) =>
+            `<tr>${cols
+              .map(
+                (c, idx) =>
+                  `<td style="text-align:${aligns[idx] || 'left'}">${formatInlineMarkdown(c)}</td>`
+              )
+              .join('')}</tr>`
+        )
+        .join('')
+      out.push(`<div class="md-table-wrap"><table><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table></div>`)
+      continue
+    }
+
+    // Unordered list
+    if (/^[-*]\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${formatInlineMarkdown(lines[i].trim().replace(/^[-*]\s+/, ''))}</li>`)
+        i++
+      }
+      out.push(`<ul>${items.join('')}</ul>`)
+      continue
+    }
+
+    // Plain paragraph
+    out.push(`<p>${formatInlineMarkdown(trimmed)}</p>`)
+    i++
+  }
+
+  return out.join('\n')
+}
+
+async function loadReportByDate(dateStr: string) {
+  selectedReportDate.value = dateStr
+  latestReportData.value = await $fetch('/api/reports/latest', {
+    query: dateStr ? { date: dateStr } : {}
+  })
+}
+
 async function refreshAll() {
   const [ov, rep] = await Promise.all([
     $fetch('/api/overview'),
-    $fetch('/api/reports/latest')
+    $fetch('/api/reports/latest', {
+      query: selectedReportDate.value ? { date: selectedReportDate.value } : {}
+    })
   ])
   overview.value = ov
   latestReportData.value = rep
+  if (!selectedReportDate.value && rep?.report?.date) {
+    selectedReportDate.value = rep.report.date
+  }
   lastSyncedAt.value = new Date().toLocaleTimeString('zh-TW', { hour12: false })
   if (ov?.defaultTempBlockMinutes && !blockDurationOptions.some((o) => o.minutes === approveMinutes.value)) {
     approveMinutes.value = ov.defaultTempBlockMinutes
@@ -322,13 +463,29 @@ async function generateReports() {
   message.value = ''
   errorMessage.value = ''
   try {
-    await $fetch('/api/reports/generate', { method: 'POST', body: {} })
-    message.value = '已產生今日《每日伺服器防護報告》與《每日光之協定報告》。'
+    const res: any = await $fetch('/api/reports/generate', { method: 'POST', body: {} })
+    if (res?.date) selectedReportDate.value = res.date
+    message.value = `已產生 ${res?.date || '今日'} 雙報告（defense-${res?.date || 'today'}.md 與 light-protocol-${res?.date || 'today'}.md）。`
     await refreshAll()
   } finally {
     reportBusy.value = false
   }
 }
+
+const activeReportMarkdown = computed(() => {
+  const rep = latestReportData.value?.report
+  if (!rep) return ''
+  return activeReportTab.value === 'defense' ? rep.defenseMarkdown : rep.lightProtocolMarkdown
+})
+
+const activeReportFilename = computed(() => {
+  const dateStr = latestReportData.value?.report?.date || selectedReportDate.value || 'latest'
+  return activeReportTab.value === 'defense'
+    ? `defense-${dateStr}.md`
+    : `light-protocol-${dateStr}.md`
+})
+
+const activeReportHtml = computed(() => renderSafeMarkdown(activeReportMarkdown.value))
 
 function downloadMarkdown(kind: 'defense' | 'protocol') {
   const rep = latestReportData.value?.report
@@ -1722,40 +1879,95 @@ onUnmounted(() => {
           </section>
         </template>
 
-        <!-- ================= VIEW 4: DAILY DUAL REPORTS ================= -->
+        <!-- ================= VIEW 4: DAILY DUAL REPORTS (.MD PREVIEW) ================= -->
         <template v-else-if="activeView === 'reports'">
           <section class="panel">
             <div class="panel-head">
               <div>
-                <h2>每日雙報告中心（防護報告 + 光之協定報告）</h2>
-                <p class="muted small">嚴格區分真實流量 PROD 與模擬演練 [TEST]</p>
+                <div class="kicker-ember">DAILY DUAL REPORTS · 每日 00:01 自動歸檔 (.MD)</div>
+                <h2>每日雙報告中心（Markdown 即時預覽 + 日期歸檔）</h2>
+                <p class="muted small">
+                  檔案自動以日期命名（<code>defense-YYYY-MM-DD.md</code> / <code>light-protocol-YYYY-MM-DD.md</code>），嚴格區分真實流量 PROD 與模擬演練 [TEST]
+                </p>
               </div>
               <div class="row-actions">
                 <button class="btn-ember nowrap-btn" :disabled="reportBusy" @click="generateReports">
                   {{ reportBusy ? '產出中...' : '立即產出今日雙報告' }}
                 </button>
-                <button v-if="latestReportData?.report" class="btn-outline nowrap-btn" @click="downloadMarkdown(activeReportTab)">
-                  下載 .md
+                <button
+                  v-if="latestReportData?.report"
+                  class="btn-outline nowrap-btn"
+                  @click="downloadMarkdown(activeReportTab)"
+                >
+                  下載 {{ activeReportFilename }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Historical dated report switcher -->
+            <div v-if="latestReportData?.availableDates?.length" class="report-date-bar">
+              <span class="small muted">選擇報告日期：</span>
+              <div class="dur-row">
+                <button
+                  v-for="d in latestReportData.availableDates"
+                  :key="d"
+                  class="dur-btn"
+                  :class="{ active: latestReportData?.report?.date === d }"
+                  @click="loadReportByDate(d)"
+                >
+                  <span class="mono">{{ d }}</span>
                 </button>
               </div>
             </div>
 
             <div v-if="latestReportData?.report">
-              <div class="seg-group" style="margin-bottom: 12px;">
-                <button class="seg-btn" :class="{ active: activeReportTab === 'defense' }" @click="activeReportTab = 'defense'">
-                  每日伺服器防護報告 ({{ latestReportData.report.date }})
-                </button>
-                <button class="seg-btn" :class="{ active: activeReportTab === 'protocol' }" @click="activeReportTab = 'protocol'">
-                  每日光之協定報告 ({{ latestReportData.report.date }})
-                </button>
+              <div class="report-toolbar">
+                <div class="seg-group">
+                  <button
+                    class="seg-btn"
+                    :class="{ active: activeReportTab === 'defense' }"
+                    @click="activeReportTab = 'defense'"
+                  >
+                    🛡️ 每日伺服器防護報告 ({{ latestReportData.report.date }})
+                  </button>
+                  <button
+                    class="seg-btn"
+                    :class="{ active: activeReportTab === 'protocol' }"
+                    @click="activeReportTab = 'protocol'"
+                  >
+                    ✦ 每日光之協定報告 ({{ latestReportData.report.date }})
+                  </button>
+                </div>
+
+                <div class="row-actions" style="align-items: center;">
+                  <span class="chip-dark mono">{{ activeReportFilename }}</span>
+                  <div class="seg-group">
+                    <button
+                      class="seg-btn"
+                      :class="{ active: reportViewMode === 'preview' }"
+                      @click="reportViewMode = 'preview'"
+                    >
+                      .md 預覽
+                    </button>
+                    <button
+                      class="seg-btn"
+                      :class="{ active: reportViewMode === 'raw' }"
+                      @click="reportViewMode = 'raw'"
+                    >
+                      原始碼
+                    </button>
+                  </div>
+                </div>
               </div>
-              <pre class="report-pre">{{
-                activeReportTab === 'defense'
-                  ? latestReportData.report.defenseMarkdown
-                  : latestReportData.report.lightProtocolMarkdown
-              }}</pre>
+
+              <article
+                v-if="reportViewMode === 'preview'"
+                class="md-preview"
+                v-html="activeReportHtml"
+              ></article>
+              <pre v-else class="report-pre">{{ activeReportMarkdown }}</pre>
             </div>
-            <p v-else class="muted small">尚未產出今日報告，請點擊右上角「立即產出今日雙報告」。</p>
+            <p v-else class="muted small">尚未產出報告，請點擊右上角「立即產出今日雙報告」，或設定 aaPanel 每日 00:01 Cron 自動產出。</p>
           </section>
         </template>
 
@@ -2664,6 +2876,101 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   gap: 10px;
   padding: 6px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.report-date-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+}
+.report-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.md-preview {
+  background: #0b0c10;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 22px 26px;
+  color: #e5e7ef;
+  line-height: 1.72;
+  font-size: 0.92rem;
+}
+.md-preview h1 {
+  margin: 0 0 14px;
+  padding-bottom: 10px;
+  font-size: 1.32rem;
+  color: #fff;
+  border-bottom: 1px solid rgba(240, 81, 44, 0.35);
+}
+.md-preview h2 {
+  margin: 22px 0 10px;
+  font-size: 1.05rem;
+  color: #ff8c70;
+}
+.md-preview h3 {
+  margin: 16px 0 8px;
+  font-size: 0.95rem;
+  color: #f5c451;
+}
+.md-preview p { margin: 8px 0; }
+.md-preview ul {
+  margin: 8px 0 12px;
+  padding-left: 20px;
+}
+.md-preview li { margin: 5px 0; }
+.md-preview strong { color: #fff; }
+.md-preview code {
+  background: rgba(240, 81, 44, 0.14);
+  color: #ffb8a5;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 0.85em;
+}
+.md-preview hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 18px 0;
+}
+.md-preview blockquote {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--ember);
+  background: rgba(240, 81, 44, 0.08);
+  border-radius: 0 8px 8px 0;
+  color: #d7dae5;
+}
+.md-preview .md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 12px 0;
+}
+.md-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+.md-preview th,
+.md-preview td {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+}
+.md-preview th {
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff;
+  font-weight: 700;
+}
+.md-preview tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, 0.02);
 }
 .report-pre {
   background: #070709;

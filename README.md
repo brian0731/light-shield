@@ -107,12 +107,11 @@ node tests/test-dify-live.mjs
      bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-nginx-blocks.sh
      ```
      > 只要在 aaPanel Nginx 主設定的 `http { ... }` 加入一行 `include /www/wwwroot/node/light-shield/data/nginx-blocklist.conf;`，暫封名單就會自動套用到整台伺服器的所有網站與所有頁面（嚴格排除管理員白名單與 `[TEST]` 模擬 IP，重載前自動跑 `nginx -t`）。
-   - **每天 23:55 自動產出每日雙報告**：
+   - **每天 00:01 自動產出含日期的每日雙報告（`defense-YYYY-MM-DD.md` / `light-protocol-YYYY-MM-DD.md`）**：
      ```bash
-     export SHIELD_URL="http://127.0.0.1:3030"
-     export CRON_SECRET="與.env相同的密鑰"
      bash /www/wwwroot/node/light-shield/deploy/aapanel-daily-report.sh
      ```
+     > 腳本會自動讀取 `.env` 的 `CRON_SECRET` 並以當天日期命名檔案（若要在 `00:01` 結算前一天日期，加上 `export REPORT_DATE="$(date -d yesterday +%F)"`）。
 4. **8 合 1 一鍵自動排查**（遇 502、權限或 Dify 異常時直接執行）：
    ```bash
    bash deploy/aapanel-diagnose.sh
