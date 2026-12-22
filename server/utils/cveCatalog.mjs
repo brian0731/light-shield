@@ -132,6 +132,38 @@ export const CURATED_VULN_INTEL = [
     sourceUrl: 'https://owasp.org/Top10/A10_2021-Server-Side_Request_Forgery_%28SSRF%29/',
     publishedAt: '2024-05-01T00:00:00.000Z',
     enabled: true
+  },
+  {
+    cveId: 'CVE-2024-21096-MYSQL',
+    ecosystem: 'MYSQL',
+    title: 'MySQL File Read / Outfile & Information Schema Exfiltration Pattern',
+    severity: 'CRITICAL',
+    cvssScore: 9.1,
+    affectedVersions: 'MySQL 8.0 / 8.4 (misconfigured secure_file_priv or SQLi)',
+    descriptionZh:
+      '攻擊者結合 SQL 注入呼叫 MySQL 的 LOAD_FILE()、INTO OUTFILE / DUMPFILE 或枚舉 information_schema.tables 與 mysql.user 竊取憑證與寫入 Webshell。',
+    detectionPattern: '(load_file\\s*\\(|into\\s+(out|dump)file|information_schema\\.tables|mysql\\.user)',
+    remediationZh: '將 MySQL 升級至最新安全修補版、設定 secure_file_priv=NULL、僅限內網連線 3306 並使用參數化查詢（Prisma）。',
+    aiDefenseNoteZh: '針對 MySQL 拖庫或寫入後門的高危特徵，命中建議立刻全站封鎖來源 IP。',
+    sourceUrl: 'https://nvd.nist.gov/vuln/detail/CVE-2024-21096',
+    publishedAt: '2024-04-16T00:00:00.000Z',
+    enabled: true
+  },
+  {
+    cveId: 'CVE-2024-21193-MYSQL',
+    ecosystem: 'MYSQL',
+    title: 'MySQL Time-Based Blind Injection & Benchmark / Sleep DoS Probe',
+    severity: 'HIGH',
+    cvssScore: 7.5,
+    affectedVersions: 'MySQL 5.7 / 8.0 / 8.4 Web Backends',
+    descriptionZh:
+      '自動化工具發送 SLEEP() / BENCHMARK() / EXTRACTVALUE() / UPDATEXML() 探測 MySQL 盲注與報錯注入，並可能耗盡資料庫連線池。',
+    detectionPattern: '(\\bsleep\\s*\\(\\s*\\d+|\\bbenchmark\\s*\\(|extractvalue\\s*\\(|updatexml\\s*\\()',
+    remediationZh: '全面使用 Prisma / Prepared Statements、限制資料庫查詢超時並封鎖惡意探測來源。',
+    aiDefenseNoteZh: '典型 MySQL 時間盲注／報錯注入探測，交由 Dify AI 結合上下文複判並建議封鎖。',
+    sourceUrl: 'https://nvd.nist.gov/vuln/detail/CVE-2024-21193',
+    publishedAt: '2024-07-16T00:00:00.000Z',
+    enabled: true
   }
 ]
 
@@ -176,72 +208,178 @@ export function matchDynamicCveRules(inspectText, intelList = []) {
 }
 
 /**
- * Fetch latest real Node.js / PHP CVEs from official NIST NVD 2.0 public API.
+ * Split a multi-day range (e.g. 365 days) into NIST NVD-compliant chunks (<= 115 days each,
+ * since NVD 2.0 rejects date windows exceeding 120 consecutive days).
  */
-export async function fetchLatestNvdCves({ ecosystems = ['NODEJS', 'PHP'], perEcosystem = 6, fetcher = globalThis.fetch } = {}) {
+export function splitNvdDateWindows(days = 365, nowMs = Date.now(), maxChunkDays = 115) {
+  const safeDays = Math.min(Math.max(1, Math.round(Number(days) || 365)), 730)
+  const chunkMs = Math.min(Math.max(1, maxChunkDays), 118) * 86_400_000
+  const startMs = nowMs - safeDays * 86_400_000
+  const windows = []
+  let cursor = startMs
+  while (cursor < nowMs) {
+    const end = Math.min(nowMs, cursor + chunkMs)
+    windows.push({
+      startIso: new Date(cursor).toISOString(),
+      endIso: new Date(end).toISOString()
+    })
+    cursor = end
+  }
+  return windows
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * Fetch real CVEs across rolling N days (supports full 1 year = 365 days) from official NIST NVD 2.0 API
+ * for Node.js, MySQL, PHP, and Nginx with automatic 115-day window chunking & rate-limit pacing.
+ */
+export async function fetchLatestNvdCves({
+  ecosystems = ['NODEJS', 'MYSQL', 'PHP', 'NGINX'],
+  days = 365,
+  perPage = 100,
+  maxPerWindow = 200,
+  apiKey = '',
+  delayMs = null,
+  onProgress = null,
+  onBatch = null,
+  fetcher = globalThis.fetch
+} = {}) {
   const keywordMap = {
     NODEJS: 'node.js',
+    MYSQL: 'mysql',
     PHP: 'php',
     NGINX: 'nginx'
   }
+  const windows = splitNvdDateWindows(days)
+  // Polite pacing: NVD public limit is 5 req/30s (6200ms); with NVD_API_KEY it's 50 req/30s (700ms)
+  const paceMs = delayMs !== null ? Number(delayMs) : apiKey ? 750 : 6300
+  const totalSteps = ecosystems.length * windows.length
+  let completedSteps = 0
+
   const results = []
+  const seenIds = new Set()
   const errors = []
 
-  for (const eco of ecosystems) {
+  for (const ecoRaw of ecosystems) {
+    const eco = String(ecoRaw).toUpperCase()
     const kw = keywordMap[eco] || eco.toLowerCase()
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 9000)
-    try {
-      const pubEnd = new Date()
-      const pubStart = new Date(pubEnd.getTime() - 120 * 24 * 60 * 60 * 1000) // recent 120 days
-      const url = `https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=${encodeURIComponent(
-        kw
-      )}&pubStartDate=${pubStart.toISOString()}&pubEndDate=${pubEnd.toISOString()}&resultsPerPage=${perEcosystem}`
-      const resp = await fetcher(url, {
-        headers: { 'User-Agent': 'Light-Shield-Security/0.2' },
-        signal: controller.signal
-      })
-      if (!resp.ok) throw new Error(`NVD HTTP ${resp.status}`)
-      const data = await resp.json()
-      const vulns = Array.isArray(data?.vulnerabilities) ? data.vulnerabilities : []
-      for (const entry of vulns) {
-        const cve = entry?.cve
-        if (!cve?.id) continue
-        const desc =
-          cve.descriptions?.find((d) => d.lang === 'en')?.value ||
-          cve.descriptions?.[0]?.value ||
-          ''
-        const metric =
-          cve.metrics?.cvssMetricV31?.[0]?.cvssData ||
-          cve.metrics?.cvssMetricV30?.[0]?.cvssData ||
-          cve.metrics?.cvssMetricV40?.[0]?.cvssData ||
-          null
-        const score = typeof metric?.baseScore === 'number' ? metric.baseScore : null
-        const sev = String(
-          metric?.baseSeverity || (score && score >= 9 ? 'CRITICAL' : score && score >= 7 ? 'HIGH' : 'MEDIUM')
-        ).toUpperCase()
-        results.push({
-          cveId: String(cve.id).slice(0, 64),
+
+    for (let wIdx = 0; wIdx < windows.length; wIdx++) {
+      const win = windows[wIdx]
+      let startIndex = 0
+      let totalResults = Infinity
+
+      while (startIndex < totalResults && startIndex < maxPerWindow) {
+        if (completedSteps > 0 && paceMs > 0) {
+          await sleepMs(paceMs)
+        }
+
+        const url = `https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=${encodeURIComponent(
+          kw
+        )}&pubStartDate=${encodeURIComponent(win.startIso)}&pubEndDate=${encodeURIComponent(
+          win.endIso
+        )}&resultsPerPage=${perPage}&startIndex=${startIndex}`
+
+        const headers = { 'User-Agent': 'Light-Shield-Security/0.2' }
+        if (apiKey) headers.apiKey = apiKey
+
+        let data = null
+        let attemptErr = null
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const controller = new AbortController()
+          const timer = setTimeout(() => controller.abort(), 14_000)
+          try {
+            const resp = await fetcher(url, { headers, signal: controller.signal })
+            if (resp.status === 429 || resp.status === 503) {
+              attemptErr = new Error(`NVD rate limited (${resp.status})`)
+              if (attempt === 0 && paceMs > 0) {
+                await sleepMs(Math.max(paceMs, 6500))
+                continue
+              }
+              throw attemptErr
+            }
+            if (!resp.ok) throw new Error(`NVD HTTP ${resp.status}`)
+            data = await resp.json()
+            attemptErr = null
+            break
+          } catch (err) {
+            attemptErr = err
+          } finally {
+            clearTimeout(timer)
+          }
+        }
+
+        if (attemptErr || !data) {
+          errors.push(`${eco} (${win.startIso.slice(0, 10)}): ${attemptErr?.message || 'fetch failed'}`)
+          break
+        }
+
+        totalResults = Number(data?.totalResults || 0)
+        const vulns = Array.isArray(data?.vulnerabilities) ? data.vulnerabilities : []
+        const batchItems = []
+
+        for (const entry of vulns) {
+          const cve = entry?.cve
+          if (!cve?.id || seenIds.has(cve.id)) continue
+          seenIds.add(cve.id)
+
+          const desc =
+            cve.descriptions?.find((d) => d.lang === 'en')?.value ||
+            cve.descriptions?.[0]?.value ||
+            ''
+          const metric =
+            cve.metrics?.cvssMetricV31?.[0]?.cvssData ||
+            cve.metrics?.cvssMetricV30?.[0]?.cvssData ||
+            cve.metrics?.cvssMetricV40?.[0]?.cvssData ||
+            null
+          const score = typeof metric?.baseScore === 'number' ? metric.baseScore : null
+          const sev = String(
+            metric?.baseSeverity || (score && score >= 9 ? 'CRITICAL' : score && score >= 7 ? 'HIGH' : 'MEDIUM')
+          ).toUpperCase()
+
+          const item = {
+            cveId: String(cve.id).slice(0, 64),
+            ecosystem: eco,
+            title: `${eco} ${cve.id} — ${desc.slice(0, 110)}${desc.length > 110 ? '...' : ''}`,
+            severity: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(sev) ? sev : 'MEDIUM',
+            cvssScore: score,
+            affectedVersions: `${eco} (NIST NVD 官方公告)`,
+            descriptionZh: desc.slice(0, 1200),
+            detectionPattern: '',
+            remediationZh: `請核對伺服器 ${eco} 版本並參考 NVD 官方修補公告：https://nvd.nist.gov/vuln/detail/${cve.id}`,
+            aiDefenseNoteZh: `來自 NIST NVD 官方同步（近 ${days} 天）的 ${eco} 漏洞情報，已納入 AI 防攻擊知識庫。`,
+            sourceUrl: `https://nvd.nist.gov/vuln/detail/${cve.id}`,
+            publishedAt: cve.published || new Date().toISOString(),
+            enabled: true
+          }
+          results.push(item)
+          batchItems.push(item)
+        }
+
+        if (typeof onBatch === 'function' && batchItems.length > 0) {
+          await onBatch(batchItems)
+        }
+
+        if (vulns.length < perPage) break
+        startIndex += perPage
+      }
+
+      completedSteps++
+      if (typeof onProgress === 'function') {
+        onProgress({
           ecosystem: eco,
-          title: `${eco} ${cve.id} — ${desc.slice(0, 110)}${desc.length > 110 ? '...' : ''}`,
-          severity: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(sev) ? sev : 'MEDIUM',
-          cvssScore: score,
-          affectedVersions: `${eco} (詳見 NVD 官方公告)`,
-          descriptionZh: desc.slice(0, 1200),
-          detectionPattern: '',
-          remediationZh: `請核對伺服器 ${eco} 版本並參考 NVD 官方修補公告：https://nvd.nist.gov/vuln/detail/${cve.id}`,
-          aiDefenseNoteZh: `來自 NIST NVD 官方同步的 ${eco} 近期漏洞情報，已納入 AI 威脅研判知識庫。`,
-          sourceUrl: `https://nvd.nist.gov/vuln/detail/${cve.id}`,
-          publishedAt: cve.published || new Date().toISOString(),
-          enabled: true
+          completedSteps,
+          totalSteps,
+          fetchedCount: results.length,
+          errorsCount: errors.length
         })
       }
-    } catch (err) {
-      errors.push(`${eco}: ${err?.message || String(err)}`)
-    } finally {
-      clearTimeout(timer)
     }
   }
 
-  return { results, errors }
+  return { results, errors, windowsCount: windows.length }
 }

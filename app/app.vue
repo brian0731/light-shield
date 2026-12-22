@@ -64,7 +64,7 @@ const manualBusy = ref(false)
 const reportBusy = ref(false)
 const intelBusy = ref(false)
 const intelData = ref<any>(null)
-const intelEcosystem = ref<'ALL' | 'NODEJS' | 'PHP' | 'NGINX'>('ALL')
+const intelEcosystem = ref<'ALL' | 'NODEJS' | 'MYSQL' | 'PHP' | 'NGINX'>('ALL')
 const showAddIntelForm = ref(false)
 const intelForm = reactive({
   cveId: '',
@@ -254,13 +254,18 @@ async function syncIntel(mode: 'curated' | 'nvd') {
   try {
     const res: any = await $fetch('/api/intel/sync', {
       method: 'POST',
-      body: { mode, ecosystems: ['NODEJS', 'PHP'] }
+      body:
+        mode === 'nvd'
+          ? { mode: 'nvd', days: 365, ecosystems: ['NODEJS', 'MYSQL', 'PHP', 'NGINX'], wait: false }
+          : { mode: 'curated' }
     })
-    const errText = res?.errors?.length ? `（部分警告：${res.errors.join('; ')}）` : ''
-    message.value =
-      mode === 'nvd'
-        ? `已從 NIST NVD 官方漏洞庫同步 ${res.savedCount || 0} 筆最新 Node.js / PHP CVE（儲存於 ${res.storage}）${errText}`
-        : `已載入 ${res.savedCount || 0} 筆精選 Node.js / PHP / Web 實戰防禦規則（儲存於 ${res.storage}），Layer 1 與 Dify AI 即刻生效！`
+    if (mode === 'nvd') {
+      message.value = res?.alreadyRunning
+        ? '近 1 年官方 CVE 同步正在背景執行中，進度條會自動更新。'
+        : '已啟動近 1 年全量官方 NVD 漏洞同步（Node.js / MySQL / PHP / Nginx），完成前會在下方即時顯示進度並自動入庫。'
+    } else {
+      message.value = `已載入 ${res.savedCount || 0} 筆精選 Node.js / MySQL / PHP / Nginx 實戰防禦規則（儲存於 ${res.storage}），Layer 1 與 Dify AI 即刻生效！`
+    }
     await Promise.all([refreshIntel(), refreshAll()])
   } catch (err: any) {
     errorMessage.value = err?.data?.statusMessage || err?.message || '同步漏洞情報失敗'
@@ -1071,6 +1076,9 @@ function syncPolling() {
     pollTimer = setInterval(() => {
       if (!busy.value && !manualBusy.value) {
         refreshAll().catch(() => {})
+        if (activeView.value === 'intel' || intelData.value?.syncStatus?.running) {
+          refreshIntel().catch(() => {})
+        }
       }
     }, 5000)
   }
@@ -2120,21 +2128,59 @@ onUnmounted(() => {
             <div class="panel-head">
               <div>
                 <div class="kicker-ember">MYSQL PRISMA DB + AI VULNERABILITY INTELLIGENCE</div>
-                <h2>Node.js / PHP 漏洞情報庫 &amp; AI 即時防攻擊規則</h2>
+                <h2>Node.js / MySQL / PHP / Nginx 漏洞情報庫 &amp; 每日自動更新</h2>
                 <p class="muted small">
-                  所有事件、封鎖、報告與 CVE 情報自動存入 MySQL（Prisma ORM），已啟用的偵測正則會直接載入 Layer 1 即時攔截並提供給 Dify AI 研判。
+                  支援每日自動同步近 1 年（365 天）官方 NIST NVD 漏洞至 MySQL，已啟用的偵測正則直接載入 Layer 1 即時攔截並供 Dify AI 研判。
                 </p>
               </div>
               <div class="row-actions">
                 <button class="btn-ember nowrap-btn" :disabled="intelBusy" @click="syncIntel('curated')">
-                  {{ intelBusy ? '同步中...' : '⚡ 載入精選 Node.js/PHP 實戰規則' }}
+                  {{ intelBusy ? '同步中...' : '⚡ 載入精選實戰防禦規則' }}
                 </button>
-                <button class="btn-outline nowrap-btn" :disabled="intelBusy" @click="syncIntel('nvd')">
-                  🌐 從官方 NVD 同步最新 CVE
+                <button
+                  class="btn-outline nowrap-btn"
+                  :disabled="intelBusy || intelData?.syncStatus?.running"
+                  @click="syncIntel('nvd')"
+                >
+                  {{
+                    intelData?.syncStatus?.running
+                      ? `同步中 (${intelData.syncStatus.completedSteps}/${intelData.syncStatus.totalSteps})...`
+                      : '🌐 同步近 1 年全量 CVE (Node/MySQL/PHP/Nginx)'
+                  }}
                 </button>
                 <button class="ghost-sm nowrap-btn" @click="showAddIntelForm = !showAddIntelForm">
                   {{ showAddIntelForm ? '收合表單' : '+ 新增自訂漏洞' }}
                 </button>
+              </div>
+            </div>
+
+            <!-- Live 1-Year NVD Sync Progress Bar -->
+            <div v-if="intelData?.syncStatus?.running || intelData?.syncStatus?.finishedAt" class="sync-progress-bar">
+              <div class="row-between small">
+                <span>
+                  <strong v-if="intelData.syncStatus.running" class="txt-ember">
+                    ● 背景同步進行中：{{ intelData.syncStatus.currentEcosystem }}
+                  </strong>
+                  <strong v-else class="txt-green">✓ 最近一次 1 年期同步完成</strong>
+                  <span class="muted">
+                    · 進度 {{ intelData.syncStatus.completedSteps }} / {{ intelData.syncStatus.totalSteps || 16 }} 區段
+                    · 已入庫 {{ intelData.syncStatus.savedCount }} 筆（{{ intelData.syncStatus.storage }}）
+                  </span>
+                </span>
+                <span v-if="intelData.syncStatus.finishedAt" class="muted mono">
+                  {{ formatLocalTime(intelData.syncStatus.finishedAt) }}
+                </span>
+              </div>
+              <div class="region-track" style="margin-top: 6px;">
+                <div
+                  class="region-fill"
+                  :style="{
+                    width: `${Math.min(100, Math.round((intelData.syncStatus.completedSteps / Math.max(1, intelData.syncStatus.totalSteps)) * 100))}%`
+                  }"
+                ></div>
+              </div>
+              <div v-if="intelData.syncStatus.errors?.length" class="small muted" style="margin-top: 4px;">
+                部分區段提示：{{ intelData.syncStatus.errors.slice(0, 2).join(' | ') }}
               </div>
             </div>
 
@@ -2160,9 +2206,11 @@ onUnmounted(() => {
                 <div class="kpi-sub">封鎖紀錄 {{ overview.database.counts?.blocks ?? 0 }} · 報表 {{ overview.database.counts?.reports ?? 0 }}</div>
               </div>
               <div class="kpi-box">
-                <div class="kpi-head"><span>漏洞情報總數</span><span class="delta delta-amber">NODE + PHP</span></div>
+                <div class="kpi-head"><span>漏洞情報總數</span><span class="delta delta-amber">4 大生態系</span></div>
                 <strong class="kpi-val">{{ intelData?.stats?.total ?? overview.database.counts?.intel ?? 0 }}</strong>
-                <div class="kpi-sub">Node.js {{ intelData?.stats?.nodejs ?? 0 }} · PHP {{ intelData?.stats?.php ?? 0 }}</div>
+                <div class="kpi-sub">
+                  Node {{ intelData?.stats?.nodejs ?? 0 }} · MySQL {{ intelData?.stats?.mysql ?? 0 }} · PHP {{ intelData?.stats?.php ?? 0 }} · Nginx {{ intelData?.stats?.nginx ?? 0 }}
+                </div>
               </div>
               <div class="kpi-box">
                 <div class="kpi-head"><span>即時防禦正則命中</span><span class="delta delta-green">AI + L1</span></div>
@@ -2180,6 +2228,7 @@ onUnmounted(() => {
                   <span>生態系 Ecosystem</span>
                   <select v-model="intelForm.ecosystem" class="input">
                     <option value="NODEJS">NODEJS</option>
+                    <option value="MYSQL">MYSQL</option>
                     <option value="PHP">PHP</option>
                     <option value="NGINX">NGINX</option>
                     <option value="AI_DIFY">AI_DIFY</option>
@@ -2214,6 +2263,7 @@ onUnmounted(() => {
               <div class="seg-group">
                 <button class="seg-btn" :class="{ active: intelEcosystem === 'ALL' }" @click="intelEcosystem = 'ALL'">全部</button>
                 <button class="seg-btn" :class="{ active: intelEcosystem === 'NODEJS' }" @click="intelEcosystem = 'NODEJS'">Node.js</button>
+                <button class="seg-btn" :class="{ active: intelEcosystem === 'MYSQL' }" @click="intelEcosystem = 'MYSQL'">MySQL</button>
                 <button class="seg-btn" :class="{ active: intelEcosystem === 'PHP' }" @click="intelEcosystem = 'PHP'">PHP</button>
                 <button class="seg-btn" :class="{ active: intelEcosystem === 'NGINX' }" @click="intelEcosystem = 'NGINX'">Nginx</button>
               </div>
@@ -3313,6 +3363,13 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   gap: 10px;
   padding: 6px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.sync-progress-bar {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(240, 81, 44, 0.35);
 }
 .report-date-bar {
   display: flex;

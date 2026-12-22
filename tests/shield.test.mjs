@@ -5,7 +5,13 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { ShieldStore } from '../server/utils/auditStore.mjs'
-import { CURATED_VULN_INTEL, compileSafePattern, matchDynamicCveRules } from '../server/utils/cveCatalog.mjs'
+import {
+  CURATED_VULN_INTEL,
+  compileSafePattern,
+  fetchLatestNvdCves,
+  matchDynamicCveRules,
+  splitNvdDateWindows
+} from '../server/utils/cveCatalog.mjs'
 import { GeoCache, isNonPublicOrTestIp } from '../server/utils/geoLookup.mjs'
 import { analyzeWithDify } from '../server/utils/difyClient.mjs'
 import { generateDualDailyReports } from '../server/utils/reportBuilder.mjs'
@@ -454,4 +460,62 @@ test('Dynamic Node.js & PHP CVE intel rules detect real exploit payloads and blo
   // Disabled rules must not trigger
   const disabledIntel = CURATED_VULN_INTEL.map((c) => ({ ...c, enabled: false }))
   assert.equal(matchDynamicCveRules('GET /vendor/phpunit/eval-stdin.php', disabledIntel).length, 0)
+
+  // MySQL LOAD_FILE exfiltration rule matches curated MySQL CVE
+  const mysqlProbe = evaluateLayer1(
+    {
+      ip: '203.0.113.202',
+      method: 'GET',
+      path: "/api/user?id=1 UNION SELECT LOAD_FILE('/etc/passwd')"
+    },
+    { dynamicIntel: CURATED_VULN_INTEL, skipRateCheck: true }
+  )
+  assert.equal(mysqlProbe.decision, 'DENY')
+  assert.ok(mysqlProbe.matchedCves.some((c) => c.ecosystem === 'MYSQL'))
+})
+
+test('splitNvdDateWindows chunks 365 days into <=115-day NVD-compliant windows and syncs all 4 ecosystems', async () => {
+  const nowMs = Date.parse('2026-12-22T07:00:00.000Z')
+  const windows = splitNvdDateWindows(365, nowMs, 115)
+  assert.equal(windows.length, 4)
+  for (const w of windows) {
+    const diffDays = (Date.parse(w.endIso) - Date.parse(w.startIso)) / 86_400_000
+    assert.ok(diffDays > 0 && diffDays <= 115)
+  }
+
+  let calls = 0
+  const mockFetcher = async (url) => {
+    calls++
+    const kw = new URL(url).searchParams.get('keywordSearch')
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          totalResults: 1,
+          vulnerabilities: [
+            {
+              cve: {
+                id: `CVE-2026-${String(calls).padStart(4, '0')}`,
+                published: '2026-11-01T00:00:00.000Z',
+                descriptions: [{ lang: 'en', value: `Mock ${kw} vulnerability` }],
+                metrics: { cvssMetricV31: [{ cvssData: { baseScore: 8.8, baseSeverity: 'HIGH' } }] }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+
+  const res = await fetchLatestNvdCves({
+    ecosystems: ['NODEJS', 'MYSQL', 'PHP', 'NGINX'],
+    days: 365,
+    delayMs: 0,
+    fetcher: mockFetcher
+  })
+  assert.equal(res.windowsCount, 4)
+  assert.equal(calls, 16) // 4 ecosystems x 4 windows
+  assert.equal(res.results.length, 16)
+  assert.equal(res.errors.length, 0)
 })

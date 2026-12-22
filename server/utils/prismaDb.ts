@@ -152,8 +152,8 @@ export async function listVulnerabilityIntel(ecosystem?: string) {
     try {
       const rows = await prisma.vulnerabilityIntel.findMany({
         where: ecoFilter ? { ecosystem: ecoFilter } : undefined,
-        orderBy: [{ enabled: 'desc' }, { hitCount: 'desc' }, { updatedAt: 'desc' }],
-        take: 200
+        orderBy: [{ enabled: 'desc' }, { hitCount: 'desc' }, { publishedAt: 'desc' }, { updatedAt: 'desc' }],
+        take: 1000
       })
       return rows
     } catch (err: any) {

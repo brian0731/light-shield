@@ -108,6 +108,10 @@ export function getShieldConfig(event?: H3Event) {
     databaseUrl:
       getEnvValue('DATABASE_URL', dotEnv) ||
       getEnvValue('NUXT_DATABASE_URL', dotEnv) ||
-      String(rc.databaseUrl || '')
+      String(rc.databaseUrl || ''),
+    nvdApiKey:
+      getEnvValue('NVD_API_KEY', dotEnv) ||
+      getEnvValue('NUXT_NVD_API_KEY', dotEnv) ||
+      String(rc.nvdApiKey || '')
   }
 }

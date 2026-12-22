@@ -112,6 +112,10 @@ node tests/test-dify-live.mjs
      bash /www/wwwroot/node/light-shield/deploy/aapanel-daily-report.sh
      ```
      > 腳本會自動讀取 `.env` 的 `CRON_SECRET` 並以當天日期命名檔案（若要在 `00:01` 結算前一天日期，加上 `export REPORT_DATE="$(date -d yesterday +%F)"`）。
+   - **每天 03:30 自動同步近 1 年 Node.js / MySQL / PHP / Nginx 官方漏洞情報庫至 MySQL**：
+     ```bash
+     bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-cve-intel.sh
+     ```
 4. **8 合 1 一鍵自動排查**（遇 502、權限或 Dify 異常時直接執行）：
    ```bash
    bash deploy/aapanel-diagnose.sh
