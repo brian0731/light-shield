@@ -142,19 +142,101 @@ export function isLocalHostHeader(host = '') {
 }
 
 export const TIMELINE_WINDOWS = {
-  '10m': { labelZh: '近 10 分鐘', bucketCount: 10, bucketMs: 60_000 },
-  '30m': { labelZh: '近 30 分鐘', bucketCount: 15, bucketMs: 2 * 60_000 },
-  '1h': { labelZh: '近 1 小時', bucketCount: 12, bucketMs: 5 * 60_000 },
-  '6h': { labelZh: '近 6 小時', bucketCount: 18, bucketMs: 20 * 60_000 },
-  '24h': { labelZh: '近 1 天', bucketCount: 24, bucketMs: 60 * 60_000 }
+  '10m': { labelZh: '近 10 分鐘', bucketCount: 10, bucketMs: 60_000, mode: 'fixed' },
+  '30m': { labelZh: '近 30 分鐘', bucketCount: 15, bucketMs: 2 * 60_000, mode: 'fixed' },
+  '1h': { labelZh: '近 1 小時', bucketCount: 12, bucketMs: 5 * 60_000, mode: 'fixed' },
+  '6h': { labelZh: '近 6 小時', bucketCount: 18, bucketMs: 20 * 60_000, mode: 'fixed' },
+  '24h': { labelZh: '近 1 天', bucketCount: 24, bucketMs: 60 * 60_000, mode: 'fixed' },
+  '30d': { labelZh: '近 1 個月', bucketCount: 30, bucketMs: 86_400_000, mode: 'day' },
+  '180d': { labelZh: '近 6 個月', bucketCount: 26, bucketMs: 7 * 86_400_000, mode: 'week' },
+  '365d': { labelZh: '近 1 年', bucketCount: 12, bucketMs: 30 * 86_400_000, mode: 'month' }
+}
+
+function makeEmptyBucket(slotMs, label) {
+  return {
+    slotMs,
+    label,
+    total: 0,
+    blocked: 0,
+    queued: 0,
+    allowed: 0,
+    prodAttacks: 0,
+    testAttacks: 0
+  }
+}
+
+function applyEventToBucket(b, ev) {
+  b.total++
+  if (ev.hybridAction === 'AUTO_TEMP_BLOCK') b.blocked++
+  else if (ev.hybridAction === 'QUEUE_FOR_NODE0') b.queued++
+  else b.allowed++
+  if (ev.hybridAction !== 'ALLOW') {
+    if (ev.isTest) b.testAttacks++
+    else b.prodAttacks++
+  }
 }
 
 /**
- * Bucket security events into evenly spaced local-time slots for a given timeframe.
+ * Bucket security events into evenly spaced local-time slots for a given timeframe
+ * (10m / 30m / 1h / 6h / 24h / 30d / 180d / 365d).
  */
 export function buildTimelineBuckets(events = [], windowKey = '24h', nowMs = Date.now()) {
   const spec = TIMELINE_WINDOWS[windowKey] || TIMELINE_WINDOWS['24h']
-  const { bucketCount, bucketMs } = spec
+  const { bucketCount, bucketMs, mode } = spec
+  const nowDate = new Date(nowMs)
+
+  if (mode === 'month') {
+    // 12 calendar months ending in the current month (YYYY/MM)
+    const endYear = nowDate.getFullYear()
+    const endMonth = nowDate.getMonth()
+    const startMonthDate = new Date(endYear, endMonth - (bucketCount - 1), 1, 0, 0, 0, 0)
+    const startYear = startMonthDate.getFullYear()
+    const startMonth = startMonthDate.getMonth()
+    const oldestMs = startMonthDate.getTime()
+    const endMs = new Date(endYear, endMonth + 1, 1, 0, 0, 0, 0).getTime()
+
+    const buckets = Array.from({ length: bucketCount }, (_, idx) => {
+      const d = new Date(startYear, startMonth + idx, 1, 0, 0, 0, 0)
+      const yyyy = d.getFullYear()
+      const mm = String(d.getMonth() + 1).padStart(2, '0')
+      return makeEmptyBucket(d.getTime(), `${yyyy}/${mm}`)
+    })
+
+    for (const ev of events) {
+      const tsMs = Date.parse(ev?.timestamp || '')
+      if (!Number.isFinite(tsMs) || tsMs < oldestMs || tsMs >= endMs) continue
+      const evDate = new Date(tsMs)
+      const idx = (evDate.getFullYear() - startYear) * 12 + (evDate.getMonth() - startMonth)
+      if (idx >= 0 && idx < bucketCount) {
+        applyEventToBucket(buckets[idx], ev)
+      }
+    }
+    return buckets
+  }
+
+  if (mode === 'day' || mode === 'week') {
+    // Align day/week buckets cleanly to local calendar day boundaries (MM/DD)
+    const todayEndMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + 1, 0, 0, 0, 0).getTime()
+    const oldestMs = todayEndMs - bucketCount * bucketMs
+
+    const buckets = Array.from({ length: bucketCount }, (_, idx) => {
+      const slotMs = oldestMs + idx * bucketMs
+      const d = new Date(slotMs)
+      const mm = String(d.getMonth() + 1).padStart(2, '0')
+      const dd = String(d.getDate()).padStart(2, '0')
+      return makeEmptyBucket(slotMs, `${mm}/${dd}`)
+    })
+
+    for (const ev of events) {
+      const tsMs = Date.parse(ev?.timestamp || '')
+      if (!Number.isFinite(tsMs) || tsMs < oldestMs || tsMs >= todayEndMs) continue
+      const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((tsMs - oldestMs) / bucketMs)))
+      applyEventToBucket(buckets[idx], ev)
+    }
+    return buckets
+  }
+
+  // Short-term fixed windows (10m / 30m / 1h / 6h / 24h) -> HH:mm
   const latestSlotMs = Math.floor(nowMs / bucketMs) * bucketMs
   const oldestMs = latestSlotMs - (bucketCount - 1) * bucketMs
   const endMs = latestSlotMs + bucketMs
@@ -164,31 +246,14 @@ export function buildTimelineBuckets(events = [], windowKey = '24h', nowMs = Dat
     const d = new Date(slotMs)
     const hh = String(d.getHours()).padStart(2, '0')
     const mm = String(d.getMinutes()).padStart(2, '0')
-    return {
-      slotMs,
-      label: `${hh}:${mm}`,
-      total: 0,
-      blocked: 0,
-      queued: 0,
-      allowed: 0,
-      prodAttacks: 0,
-      testAttacks: 0
-    }
+    return makeEmptyBucket(slotMs, `${hh}:${mm}`)
   })
 
   for (const ev of events) {
     const tsMs = Date.parse(ev?.timestamp || '')
     if (!Number.isFinite(tsMs) || tsMs < oldestMs || tsMs >= endMs) continue
     const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((tsMs - oldestMs) / bucketMs)))
-    const b = buckets[idx]
-    b.total++
-    if (ev.hybridAction === 'AUTO_TEMP_BLOCK') b.blocked++
-    else if (ev.hybridAction === 'QUEUE_FOR_NODE0') b.queued++
-    else b.allowed++
-    if (ev.hybridAction !== 'ALLOW') {
-      if (ev.isTest) b.testAttacks++
-      else b.prodAttacks++
-    }
+    applyEventToBucket(buckets[idx], ev)
   }
 
   return buckets

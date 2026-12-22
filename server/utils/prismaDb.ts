@@ -885,3 +885,44 @@ export async function syncVirtualPatchesToNginx() {
   const all = await listVirtualPatches()
   return syncNginxVirtualPatchesFile(all)
 }
+
+// Lightweight 15-second cached reader for 1-year Attack Pulse Timeline analytics
+let timelineDbCache: { fetchedAt: number; rows: Array<{ id: string; timestamp: string; hybridAction: string; isTest: boolean }> } = {
+  fetchedAt: 0,
+  rows: []
+}
+
+export async function queryTimelineEventsFromDb(days = 365) {
+  const now = Date.now()
+  if (now - timelineDbCache.fetchedAt < 15_000 && timelineDbCache.rows.length > 0) {
+    return timelineDbCache.rows
+  }
+  const prisma = await getPrismaClient()
+  if (!prisma) return []
+
+  try {
+    const since = new Date(now - Math.max(1, days) * 86_400_000)
+    const raw = await prisma.securityEvent.findMany({
+      where: { timestamp: { gte: since } },
+      select: {
+        eventId: true,
+        timestamp: true,
+        hybridAction: true,
+        isTest: true
+      },
+      orderBy: { timestamp: 'asc' },
+      take: 50_000
+    })
+    const rows = raw.map((r: any) => ({
+      id: String(r.eventId || ''),
+      timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp || ''),
+      hybridAction: String(r.hybridAction || 'ALLOW'),
+      isTest: Boolean(r.isTest)
+    }))
+    timelineDbCache = { fetchedAt: now, rows }
+    return rows
+  } catch (err: any) {
+    lastDbError = err?.message || lastDbError
+    return []
+  }
+}

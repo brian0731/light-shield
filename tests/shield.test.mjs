@@ -405,13 +405,16 @@ test('GeoCache labels RFC5737/private IPs honestly and caches public GeoIP looku
   }
 })
 
-test('buildTimelineBuckets slices events accurately across 10m, 30m, 1h, 6h, and 24h windows', () => {
+test('buildTimelineBuckets slices events accurately across 10m, 30m, 1h, 6h, 24h, 30d, 180d, and 365d windows', () => {
   const nowMs = Date.parse('2026-12-22T06:00:00.000Z')
   const events = [
     { timestamp: new Date(nowMs - 3 * 60_000).toISOString(), hybridAction: 'AUTO_TEMP_BLOCK', isTest: false },
     { timestamp: new Date(nowMs - 20 * 60_000).toISOString(), hybridAction: 'QUEUE_FOR_NODE0', isTest: false },
     { timestamp: new Date(nowMs - 3 * 3_600_000).toISOString(), hybridAction: 'AUTO_TEMP_BLOCK', isTest: false },
-    { timestamp: new Date(nowMs - 12 * 3_600_000).toISOString(), hybridAction: 'ALLOW', isTest: false }
+    { timestamp: new Date(nowMs - 12 * 3_600_000).toISOString(), hybridAction: 'ALLOW', isTest: false },
+    { timestamp: new Date(nowMs - 15 * 86_400_000).toISOString(), hybridAction: 'AUTO_TEMP_BLOCK', isTest: false },
+    { timestamp: new Date(nowMs - 90 * 86_400_000).toISOString(), hybridAction: 'QUEUE_FOR_NODE0', isTest: false },
+    { timestamp: new Date(nowMs - 280 * 86_400_000).toISOString(), hybridAction: 'AUTO_TEMP_BLOCK', isTest: false }
   ]
 
   const sumTotal = (buckets) => buckets.reduce((acc, b) => acc + b.total, 0)
@@ -420,6 +423,9 @@ test('buildTimelineBuckets slices events accurately across 10m, 30m, 1h, 6h, and
   const b1h = buildTimelineBuckets(events, '1h', nowMs)
   const b6h = buildTimelineBuckets(events, '6h', nowMs)
   const b24h = buildTimelineBuckets(events, '24h', nowMs)
+  const b30d = buildTimelineBuckets(events, '30d', nowMs)
+  const b180d = buildTimelineBuckets(events, '180d', nowMs)
+  const b365d = buildTimelineBuckets(events, '365d', nowMs)
 
   assert.equal(b10m.length, 10)
   assert.equal(sumTotal(b10m), 1)
@@ -431,6 +437,15 @@ test('buildTimelineBuckets slices events accurately across 10m, 30m, 1h, 6h, and
   assert.equal(sumTotal(b6h), 3)
   assert.equal(b24h.length, 24)
   assert.equal(sumTotal(b24h), 4)
+  assert.equal(b30d.length, 30)
+  assert.equal(sumTotal(b30d), 5)
+  assert.match(b30d[29].label, /^\d{2}\/\d{2}$/)
+  assert.equal(b180d.length, 26)
+  assert.equal(sumTotal(b180d), 6)
+  assert.match(b180d[25].label, /^\d{2}\/\d{2}$/)
+  assert.equal(b365d.length, 12)
+  assert.equal(sumTotal(b365d), 7)
+  assert.match(b365d[11].label, /^\d{4}\/\d{2}$/)
 })
 
 test('Dynamic Node.js & PHP CVE intel rules detect real exploit payloads and block unsafe ReDoS regexes', () => {

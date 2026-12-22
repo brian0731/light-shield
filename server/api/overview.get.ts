@@ -1,5 +1,5 @@
 import { getGeoCache, getShieldStore } from '../utils/getStore'
-import { getDatabaseStatus, listVirtualPatches } from '../utils/prismaDb'
+import { getDatabaseStatus, listVirtualPatches, queryTimelineEventsFromDb } from '../utils/prismaDb'
 import { getShieldConfig } from '../utils/runtimeConfig'
 import { buildTimelineBuckets, parseAllowlist } from '../utils/shieldCore.mjs'
 
@@ -9,15 +9,20 @@ function buildMonitorTelemetry(
   events: any[],
   tempBlocksMap: Record<string, any>,
   geoMap: Record<string, any>,
-  includeBlocksInMap = true
+  includeBlocksInMap = true,
+  timelineSourceEvents?: any[]
 ) {
   const nowMs = Date.now()
+  const tlEvents = Array.isArray(timelineSourceEvents) && timelineSourceEvents.length > 0 ? timelineSourceEvents : events
   const timelines = {
-    '10m': buildTimelineBuckets(events, '10m', nowMs),
-    '30m': buildTimelineBuckets(events, '30m', nowMs),
-    '1h': buildTimelineBuckets(events, '1h', nowMs),
-    '6h': buildTimelineBuckets(events, '6h', nowMs),
-    '24h': buildTimelineBuckets(events, '24h', nowMs)
+    '10m': buildTimelineBuckets(tlEvents, '10m', nowMs),
+    '30m': buildTimelineBuckets(tlEvents, '30m', nowMs),
+    '1h': buildTimelineBuckets(tlEvents, '1h', nowMs),
+    '6h': buildTimelineBuckets(tlEvents, '6h', nowMs),
+    '24h': buildTimelineBuckets(tlEvents, '24h', nowMs),
+    '30d': buildTimelineBuckets(tlEvents, '30d', nowMs),
+    '180d': buildTimelineBuckets(tlEvents, '180d', nowMs),
+    '365d': buildTimelineBuckets(tlEvents, '365d', nowMs)
   }
   const buckets = timelines['24h']
 
@@ -325,11 +330,36 @@ export default defineEventHandler(async (event) => {
     if (ev?.ip) candidateIps.push(String(ev.ip))
   }
 
-  const [geoMap, database, virtualPatches] = await Promise.all([
+  const [geoMap, database, virtualPatches, dbTimelineEvents] = await Promise.all([
     geoCache.lookupMany(candidateIps, { maxLiveLookups: 6, timeoutMs: 2000 }),
     getDatabaseStatus(),
-    listVirtualPatches()
+    listVirtualPatches(),
+    queryTimelineEventsFromDb(365)
   ])
+
+  // Union 365-day MySQL SecurityEvent history + live in-memory events (deduped by event id)
+  const mergedTimelineAll: any[] = []
+  const seenTlIds = new Set<string>()
+  for (const ev of dbTimelineEvents) {
+    const key = ev.id || `${ev.timestamp}|${ev.hybridAction}|${ev.isTest}`
+    if (!seenTlIds.has(key)) {
+      seenTlIds.add(key)
+      mergedTimelineAll.push(ev)
+    }
+  }
+  for (const ev of events) {
+    const key = String(ev.id || `${ev.timestamp}|${ev.hybridAction}|${Boolean(ev.isTest)}`)
+    if (!seenTlIds.has(key)) {
+      seenTlIds.add(key)
+      mergedTimelineAll.push({
+        id: key,
+        timestamp: ev.timestamp,
+        hybridAction: ev.hybridAction,
+        isTest: Boolean(ev.isTest)
+      })
+    }
+  }
+  const mergedTimelineProd = mergedTimelineAll.filter((e) => !e.isTest)
 
   const difyConfigured = Boolean(config.difyApiUrl && config.difyApiKey)
   const hasExternalAdminAllowlist = allowlist.some((ip) => ip !== '127.0.0.1' && ip !== '::1')
@@ -393,8 +423,8 @@ export default defineEventHandler(async (event) => {
     recentAudit,
     reportDates,
     monitor: {
-      prod: buildMonitorTelemetry(prodEvents, state.tempBlocks, geoMap, true),
-      all: buildMonitorTelemetry(events, state.tempBlocks, geoMap, true)
+      prod: buildMonitorTelemetry(prodEvents, state.tempBlocks, geoMap, true, mergedTimelineProd),
+      all: buildMonitorTelemetry(events, state.tempBlocks, geoMap, true, mergedTimelineAll)
     }
   }
 })

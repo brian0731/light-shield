@@ -5,13 +5,16 @@ type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'patches' | 'intel' | 'r
 
 const activeView = ref<NavView>('dashboard')
 const monitorScope = ref<'prod' | 'all'>('prod')
-const pulseWindow = ref<'10m' | '30m' | '1h' | '6h' | '24h'>('24h')
+const pulseWindow = ref<'10m' | '30m' | '1h' | '6h' | '24h' | '30d' | '180d' | '365d'>('24h')
 const pulseWindowOptions = [
   { key: '10m' as const, label: '10 分鐘', title: '近 10 分鐘' },
   { key: '30m' as const, label: '30 分鐘', title: '近 30 分鐘' },
   { key: '1h' as const, label: '1 小時', title: '近 1 小時' },
   { key: '6h' as const, label: '6 小時', title: '近 6 小時' },
-  { key: '24h' as const, label: '1 天', title: '近 1 天 (24H)' }
+  { key: '24h' as const, label: '1 天', title: '近 1 天 (24H)' },
+  { key: '30d' as const, label: '1 個月', title: '近 1 個月 (30天)' },
+  { key: '180d' as const, label: '6 個月', title: '近 6 個月 (26週)' },
+  { key: '365d' as const, label: '1 年', title: '近 1 年 (12個月)' }
 ]
 const activeBlockFilter = ref<'all' | 'manual' | 'permanent'>('all')
 const autoRefresh = ref(true)
@@ -979,7 +982,14 @@ const chartGeom = computed(() => {
     4,
     ...buckets.map((b: any) => Math.max(b.total || 0, (b.blocked || 0) + (b.queued || 0)))
   )
-  const labelStep = buckets.length <= 12 ? 2 : 3
+  const labelStep =
+    pulseWindow.value === '365d'
+      ? 1
+      : buckets.length <= 12
+        ? 2
+        : buckets.length <= 24
+          ? 3
+          : 5
   const points = buckets.map((b: any, i: number) => {
     const x = padL + (buckets.length > 1 ? (i / (buckets.length - 1)) * innerW : 0)
     const threats = (b.blocked || 0) + (b.queued || 0)
@@ -4188,6 +4198,7 @@ code {
 /* Controls, Inputs, Buttons */
 .seg-group {
   display: inline-flex;
+  flex-wrap: wrap;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border);
   border-radius: 8px;
