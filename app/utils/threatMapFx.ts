@@ -198,7 +198,7 @@ export class ThreatMapFxEngine {
   private impacts: ShieldImpact[] = []
   private shieldEnergyFlash = 0
   private lastImpactAngle = 0
-  private ambientCooldown = 0.6
+  private ambientCooldown = 0.15
   private pointCursor = 0
   private demoQueue: Array<{ delay: number; payload: FxLaunchPayload }> = []
   private demoActiveUntil = 0
@@ -216,6 +216,10 @@ export class ThreatMapFxEngine {
     this.resize()
   }
 
+  getCanvas() {
+    return this.canvas
+  }
+
   setProjector(projector: GeoProjector) {
     this.projector = projector
   }
@@ -224,7 +228,12 @@ export class ThreatMapFxEngine {
     if (server && typeof server.lat === 'number' && typeof server.lon === 'number') {
       this.server = server
     }
+    const prevCount = this.points.length
     this.points = Array.isArray(points) ? points : []
+    // As soon as hotspots appear and no missiles are flying yet, launch immediately so animation starts at once
+    if (this.points.length > 0 && prevCount === 0 && this.missiles.length === 0) {
+      this.ambientCooldown = 0.05
+    }
   }
 
   setEnabled(enabled: boolean) {
@@ -328,13 +337,20 @@ export class ThreatMapFxEngine {
     if (this.rafId !== null) return
     this.lastTs = performance.now()
     const loop = (ts: number) => {
+      this.rafId = requestAnimationFrame(loop)
       const dt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000))
       this.lastTs = ts
       if (this.enabled && !document.hidden) {
-        this.tick(dt)
-        this.draw()
+        try {
+          if (this.width <= 1 || this.height <= 1) {
+            this.resize()
+          }
+          this.tick(dt)
+          this.draw()
+        } catch {
+          // Never allow a single frame error to kill the 60fps animation loop
+        }
       }
-      this.rafId = requestAnimationFrame(loop)
     }
     this.rafId = requestAnimationFrame(loop)
   }
@@ -562,8 +578,9 @@ export class ThreatMapFxEngine {
 
   private drawOriginReticle(ctx: CanvasRenderingContext2D, pt: FxMapPoint, x: number, y: number) {
     const pal = getSeverityPalette(pt.highestSeverity)
-    const pulse = (this.elapsed * 0.9 + (pt.lat * 0.17)) % 1
-    const ringR = 8 + pulse * 18
+    const rawPhase = this.elapsed * 0.9 + Math.abs(Number(pt.lat) || 0) * 0.17
+    const pulse = ((rawPhase % 1) + 1) % 1
+    const ringR = Math.max(2, 8 + pulse * 18)
 
     ctx.save()
     // Expanding crimson threat pulse
@@ -856,9 +873,10 @@ export class ThreatMapFxEngine {
       // Deflected plasma sparks (anchored to live HK shield impact point even while panning!)
       for (const sp of imp.sparks) {
         if (sp.life >= sp.maxLife) continue
-        const alpha = 1 - sp.life / sp.maxLife
+        const alpha = Math.max(0, 1 - sp.life / sp.maxLife)
+        const spRadius = Math.max(0.25, sp.size * alpha)
         ctx.beginPath()
-        ctx.arc(hitX + sp.ox, hitY + sp.oy, sp.size * alpha, 0, Math.PI * 2)
+        ctx.arc(hitX + sp.ox, hitY + sp.oy, spRadius, 0, Math.PI * 2)
         ctx.fillStyle = sp.color
         ctx.globalAlpha = alpha
         ctx.fill()

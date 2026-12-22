@@ -1323,18 +1323,53 @@ async function initGoogleMapIfNeeded() {
   }
 }
 
+function projectMercatorGoogleMap(lat: number, lon: number): { x: number; y: number } | null {
+  if (!gmapInstance || !cyberCanvasEl.value) return null
+  const center = gmapInstance.getCenter?.()
+  const zoom = Number(gmapInstance.getZoom?.())
+  if (!center || !Number.isFinite(zoom)) return null
+  const rect = cyberCanvasEl.value.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
+
+  const toWorld = (la: number, lo: number) => {
+    const siny = Math.min(Math.max(Math.sin((la * Math.PI) / 180), -0.9999), 0.9999)
+    return {
+      x: 256 * (0.5 + lo / 360),
+      y: 256 * (0.5 - Math.log((1 + siny) / (1 - siny)) / (4 * Math.PI))
+    }
+  }
+  const scale = Math.pow(2, zoom)
+  const cw = toWorld(center.lat(), center.lng())
+  const pw = toWorld(lat, lon)
+  let dx = pw.x - cw.x
+  if (dx > 128) dx -= 256
+  if (dx < -128) dx += 256
+  return {
+    x: rect.width * 0.5 + dx * scale,
+    y: rect.height * 0.5 + (pw.y - cw.y) * scale
+  }
+}
+
 function projectGeoToFxCanvas(lat: number, lon: number): { x: number; y: number } | null {
   if (typeof window === 'undefined') return null
-  if (useGoogleMap.value && gmapInstance && gmapProjectionOverlay) {
-    const gmaps = (window as any).google?.maps
-    const proj = gmapProjectionOverlay.getProjection?.()
-    if (gmaps && proj && typeof proj.fromLatLngToContainerPixel === 'function') {
-      const px = proj.fromLatLngToContainerPixel(new gmaps.LatLng(lat, lon))
-      if (px && Number.isFinite(px.x) && Number.isFinite(px.y)) {
-        return { x: px.x, y: px.y }
+  if (useGoogleMap.value && gmapInstance) {
+    // Primary: Google Maps OverlayView container pixel projection
+    if (gmapProjectionOverlay) {
+      const gmaps = (window as any).google?.maps
+      const proj = gmapProjectionOverlay.getProjection?.()
+      if (gmaps && proj && typeof proj.fromLatLngToContainerPixel === 'function') {
+        try {
+          const px = proj.fromLatLngToContainerPixel(new gmaps.LatLng(lat, lon))
+          if (px && Number.isFinite(px.x) && Number.isFinite(px.y)) {
+            return { x: px.x, y: px.y }
+          }
+        } catch {
+          // fall through to exact Web Mercator calculation
+        }
       }
     }
-    return null
+    // Instant Frame-1 fallback: exact Web Mercator math synced to live map center & zoom
+    return projectMercatorGoogleMap(lat, lon)
   }
   const svgEl = svgMapEl.value
   const canvasEl = cyberCanvasEl.value
@@ -1369,6 +1404,10 @@ function syncCyberFxEngine() {
   nextTick(() => {
     const canvas = cyberCanvasEl.value
     if (!canvas) return
+    // Recreate engine if Vue replaced the <canvas> DOM element
+    if (fxEngine && fxEngine.getCanvas() !== canvas) {
+      destroyCyberFxEngine()
+    }
     if (!fxEngine) {
       fxEngine = new ThreatMapFxEngine(canvas, projectGeoToFxCanvas, (ev) => {
         sessionInterceptCount.value++
@@ -4418,7 +4457,7 @@ code {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 3;
+  z-index: 18;
   background: repeating-linear-gradient(
     to bottom,
     rgba(0, 255, 213, 0.022) 0px,
@@ -4433,7 +4472,7 @@ code {
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: 4;
+  z-index: 20;
 }
 .cyber-pulse-btn {
   border-color: rgba(0, 245, 196, 0.42) !important;
@@ -4448,7 +4487,7 @@ code {
   position: absolute;
   top: 14px;
   left: 14px;
-  z-index: 5;
+  z-index: 25;
   pointer-events: none;
   display: flex;
   flex-wrap: wrap;
@@ -4493,7 +4532,7 @@ code {
   position: absolute;
   bottom: 36px;
   left: 14px;
-  z-index: 5;
+  z-index: 25;
   pointer-events: none;
   display: flex;
   flex-direction: column;
@@ -4552,12 +4591,15 @@ code {
   to { opacity: 1; transform: translateX(0); }
 }
 .map-tooltip {
-  z-index: 8;
+  z-index: 30;
 }
 .world-map-wrap.is-gmap {
   padding: 0;
 }
 .gmap-canvas {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
   width: 100%;
   height: clamp(500px, 56vh, 680px);
   background: #070a10;
@@ -4597,6 +4639,8 @@ code {
   background: rgba(240, 81, 44, 0.08);
 }
 .world-map-svg {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: auto;
   display: block;
@@ -4631,7 +4675,7 @@ code {
   bottom: 10px;
   left: 12px;
   right: 12px;
-  z-index: 6;
+  z-index: 26;
   text-align: center;
   font-size: 0.76rem;
   color: var(--muted);
