@@ -4,9 +4,10 @@ import {
   buildIntrusionAlertPayload,
   playDefenseEngagedSound,
   playStageConfirmPing,
-  speakBilingualAlert,
+  startBilingualVoiceLoop,
   startRedAlertSirenLoop,
   stopAlertAudio,
+  stopVoiceLoop,
   type AlertLangMode,
   type IntrusionAlertPayload
 } from '~/utils/redAlertEngine'
@@ -1460,10 +1461,19 @@ function playIntrusionAudio(payload: IntrusionAlertPayload) {
   stopAlertAudio()
   alertSirenMuted.value = false
   if (alertSoundEnabled.value) {
-    startRedAlertSirenLoop(2200)
+    startRedAlertSirenLoop(2400)
   }
   if (alertVoiceEnabled.value) {
-    speakBilingualAlert(payload, alertLangMode.value)
+    startBilingualVoiceLoop(payload, () => alertLangMode.value)
+  }
+}
+
+function toggleAlertVoice() {
+  alertVoiceEnabled.value = !alertVoiceEnabled.value
+  if (!alertVoiceEnabled.value) {
+    stopVoiceLoop()
+  } else if (activeIntrusionAlert.value && !alertNeutralizedState.value && !alertSirenMuted.value) {
+    startBilingualVoiceLoop(activeIntrusionAlert.value, () => alertLangMode.value)
   }
 }
 
@@ -3716,9 +3726,9 @@ onUnmounted(() => {
               <button
                 class="ghost-sm nowrap-btn"
                 :class="{ 'is-on': alertVoiceEnabled }"
-                @click="alertVoiceEnabled = !alertVoiceEnabled"
+                @click="toggleAlertVoice"
               >
-                {{ alertVoiceEnabled ? '🗣️ 語音：開' : '🗣️ 語音：關' }}
+                {{ alertVoiceEnabled ? '🗣️ 雙語語音循環：開' : '🗣️ 語音：關' }}
               </button>
               <button v-if="alertSirenMuted" class="ghost-sm nowrap-btn" @click="replayIntrusionAudio">🔊 恢復警報聲</button>
               <button v-else class="ghost-sm nowrap-btn" @click="muteActiveSiren">🔇 暫停警報聲</button>

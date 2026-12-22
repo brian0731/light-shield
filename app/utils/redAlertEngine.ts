@@ -367,6 +367,8 @@ export function buildIntrusionAlertPayload(input: {
 
 let activeAudioCtx: AudioContext | null = null
 let sirenLoopTimer: number | null = null
+let voiceLoopTimer: number | null = null
+let voiceLoopToken = 0
 let activeNodes: Array<{ stop?: () => void; disconnect?: () => void }> = []
 
 function getAudioContext(): AudioContext | null {
@@ -380,6 +382,21 @@ function getAudioContext(): AudioContext | null {
     activeAudioCtx.resume().catch(() => {})
   }
   return activeAudioCtx
+}
+
+export function stopVoiceLoop() {
+  voiceLoopToken++
+  if (voiceLoopTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(voiceLoopTimer)
+    voiceLoopTimer = null
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel()
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function stopAlertAudio() {
@@ -400,13 +417,7 @@ export function stopAlertAudio() {
     }
   }
   activeNodes = []
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel()
-    } catch {
-      // ignore
-    }
-  }
+  stopVoiceLoop()
 }
 
 /**
@@ -600,4 +611,83 @@ export function speakBilingualAlert(
   } catch {
     // non-fatal if browser blocks or lacks speech synthesis
   }
+}
+
+/**
+ * Continuously loop Cantonese (zh-HK) + English (en-US) tactical voice announcements
+ * cleanly back-to-back without overlapping until stopVoiceLoop() / stopAlertAudio() is called.
+ */
+export function startBilingualVoiceLoop(
+  payload: Pick<IntrusionAlertPayload, 'voiceEn' | 'voiceYue'>,
+  getLangMode: () => AlertLangMode
+) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+  stopVoiceLoop()
+  const myToken = ++voiceLoopToken
+
+  const speakSingle = (text: string, lang: string, prefixes: string[], rate: number): Promise<void> => {
+    return new Promise((resolve) => {
+      if (myToken !== voiceLoopToken) {
+        resolve()
+        return
+      }
+      try {
+        const synth = window.speechSynthesis
+        const voices = synth.getVoices?.() || []
+        const utter = new SpeechSynthesisUtterance(text)
+        utter.lang = lang
+        utter.rate = rate
+        utter.pitch = 1.0
+        const voice = pickBestVoice(voices, prefixes)
+        if (voice) utter.voice = voice
+
+        let settled = false
+        const done = () => {
+          if (settled) return
+          settled = true
+          window.clearTimeout(fallbackTimer)
+          resolve()
+        }
+        // Fallback guard in case a browser fails to emit onend
+        const fallbackTimer = window.setTimeout(done, 11_000)
+        utter.onend = done
+        utter.onerror = done
+        synth.speak(utter)
+      } catch {
+        resolve()
+      }
+    })
+  }
+
+  const sleepLoop = (ms: number): Promise<void> => {
+    return new Promise((resolve) => {
+      if (myToken !== voiceLoopToken) {
+        resolve()
+        return
+      }
+      voiceLoopTimer = window.setTimeout(() => {
+        voiceLoopTimer = null
+        resolve()
+      }, ms)
+    })
+  }
+
+  const runCycle = async () => {
+    while (myToken === voiceLoopToken) {
+      const mode = getLangMode()
+      if (mode === 'both' || mode === 'yue') {
+        await speakSingle(payload.voiceYue, 'zh-HK', ['zh-hk', 'yue', 'zh-tw', 'zh'], 1.06)
+        if (myToken !== voiceLoopToken) break
+        await sleepLoop(400)
+      }
+      if (mode === 'both' || mode === 'en') {
+        await speakSingle(payload.voiceEn, 'en-US', ['en-us', 'en-gb', 'en'], 1.04)
+        if (myToken !== voiceLoopToken) break
+      }
+      // Pause briefly between rounds so the sci-fi siren rings clearly before repeating
+      await sleepLoop(1600)
+    }
+  }
+
+  void runCycle()
 }
