@@ -5,6 +5,42 @@
 
 export const CURATED_VULN_INTEL = [
   {
+    cveId: 'CVE-2026-109618',
+    ecosystem: 'PHP',
+    title: 'PHP2Shell — OOM longjmp Uninitialized Pointer Remote Code Execution',
+    severity: 'CRITICAL',
+    cvssScore: 9.2,
+    affectedVersions: 'PHP 5.4 – 8.5（請核對 PHP 官方安全公告並升級至已修補版本）',
+    descriptionZh:
+      'PHP 引擎層 C 記憶體安全高危漏洞（PHP2Shell 系列之一）：在記憶體耗盡（OOM）觸發 longjmp 例外跳轉時，未初始化指標可能導致遠端程式碼執行（RCE）。',
+    detectionPattern: '',
+    remediationZh:
+      '【必做根治】此為 PHP 底層 C 記憶體安全漏洞，無法僅靠 WAF / 正則完全攔截，必須立即升級 PHP 版本。過渡減緩：在 Nginx 嚴格限制 client_max_body_size、降低 PHP-FPM pm.max_requests 加速回收 Worker，並監控異常大封包與 500/502 崩潰尖峰。',
+    aiDefenseNoteZh:
+      '誠實邊界提示：PHP2Shell 屬引擎記憶體安全漏洞，Nginx / AI 虛擬補丁僅能作為過渡減緩，無法取代升級 PHP 本體。',
+    sourceUrl: 'https://nvd.nist.gov/vuln/detail/CVE-2026-109618',
+    publishedAt: '2026-10-01T00:00:00.000Z',
+    enabled: true
+  },
+  {
+    cveId: 'CVE-2026-109619',
+    ecosystem: 'PHP',
+    title: 'PHP2Shell — Stale Global State / PHP-FPM Worker Use-After-Free RCE',
+    severity: 'CRITICAL',
+    cvssScore: 9.2,
+    affectedVersions: 'PHP 5.4 – 8.5（請核對 PHP 官方安全公告並升級至已修補版本）',
+    descriptionZh:
+      'PHP 引擎層 C 記憶體安全高危漏洞（PHP2Shell 系列之一）：PHP-FPM Worker 在跨請求重用期間殘留全域狀態導致釋放後使用（UAF），攻擊者可結合特定請求序列達成遠端程式碼執行（RCE）。',
+    detectionPattern: '',
+    remediationZh:
+      '【必做根治】立即升級 PHP 至官方已修補版本。過渡減緩：將 PHP-FPM 的 pm.max_requests 調低以縮短 Worker 存活週期、限制異常 multipart/form-data 上傳與請求大小，並加強 PHP-FPM 異常崩潰告警。',
+    aiDefenseNoteZh:
+      '誠實邊界提示：UAF 記憶體安全漏洞無法單靠 Nginx 正則根治，請以升級 PHP 為第一優先，虛擬補丁僅供過渡減緩。',
+    sourceUrl: 'https://nvd.nist.gov/vuln/detail/CVE-2026-109619',
+    publishedAt: '2026-10-01T00:00:00.000Z',
+    enabled: true
+  },
+  {
     cveId: 'CVE-2024-4577',
     ecosystem: 'PHP',
     title: 'PHP-CGI Best-Fit Argument Injection RCE',
@@ -233,39 +269,72 @@ function sleepMs(ms) {
 }
 
 /**
+ * Official NIST NVD 2.0 product CPE match strings (`virtualMatchString`).
+ * Using exact product CPEs eliminates thousands of unrelated third-party plugin CVEs
+ * (e.g. WordPress/Joomla plugins matching loose `keywordSearch=php`) so core server CVEs
+ * like PHP2Shell (CVE-2026-109618 / CVE-2026-109619) are never truncated.
+ */
+export const NVD_CPE_TARGETS = {
+  NODEJS: ['cpe:2.3:a:nodejs:node.js'],
+  MYSQL: ['cpe:2.3:a:oracle:mysql'],
+  PHP: ['cpe:2.3:a:php:php'],
+  NGINX: ['cpe:2.3:a:f5:nginx', 'cpe:2.3:a:nginx:nginx']
+}
+
+export function countNvdSyncSteps(ecosystems = ['NODEJS', 'MYSQL', 'PHP', 'NGINX'], days = 365) {
+  const windows = splitNvdDateWindows(days)
+  let targetCount = 0
+  for (const ecoRaw of ecosystems) {
+    const eco = String(ecoRaw).toUpperCase()
+    const cpes = NVD_CPE_TARGETS[eco]
+    targetCount += Array.isArray(cpes) && cpes.length > 0 ? cpes.length : 1
+  }
+  return targetCount * windows.length
+}
+
+/**
  * Fetch real CVEs across rolling N days (supports full 1 year = 365 days) from official NIST NVD 2.0 API
- * for Node.js, MySQL, PHP, and Nginx with automatic 115-day window chunking & rate-limit pacing.
+ * for Node.js, MySQL, PHP, and Nginx using precise product CPE `virtualMatchString` filtering,
+ * automatic 115-day window chunking & rate-limit pacing.
  */
 export async function fetchLatestNvdCves({
   ecosystems = ['NODEJS', 'MYSQL', 'PHP', 'NGINX'],
   days = 365,
   perPage = 100,
-  maxPerWindow = 200,
+  maxPerWindow = 400,
   apiKey = '',
   delayMs = null,
   onProgress = null,
   onBatch = null,
   fetcher = globalThis.fetch
 } = {}) {
-  const keywordMap = {
-    NODEJS: 'node.js',
-    MYSQL: 'mysql',
-    PHP: 'php',
-    NGINX: 'nginx'
-  }
   const windows = splitNvdDateWindows(days)
   // Polite pacing: NVD public limit is 5 req/30s (6200ms); with NVD_API_KEY it's 50 req/30s (700ms)
   const paceMs = delayMs !== null ? Number(delayMs) : apiKey ? 750 : 6300
-  const totalSteps = ecosystems.length * windows.length
+
+  const targets = []
+  for (const ecoRaw of ecosystems) {
+    const eco = String(ecoRaw).toUpperCase()
+    const cpes = NVD_CPE_TARGETS[eco]
+    if (Array.isArray(cpes) && cpes.length > 0) {
+      for (const cpe of cpes) {
+        targets.push({ eco, queryType: 'virtualMatchString', queryValue: cpe })
+      }
+    } else {
+      targets.push({ eco, queryType: 'keywordSearch', queryValue: eco.toLowerCase() })
+    }
+  }
+
+  const totalSteps = targets.length * windows.length
   let completedSteps = 0
+  let requestCount = 0
 
   const results = []
   const seenIds = new Set()
   const errors = []
 
-  for (const ecoRaw of ecosystems) {
-    const eco = String(ecoRaw).toUpperCase()
-    const kw = keywordMap[eco] || eco.toLowerCase()
+  for (const target of targets) {
+    const { eco, queryType, queryValue } = target
 
     for (let wIdx = 0; wIdx < windows.length; wIdx++) {
       const win = windows[wIdx]
@@ -273,12 +342,13 @@ export async function fetchLatestNvdCves({
       let totalResults = Infinity
 
       while (startIndex < totalResults && startIndex < maxPerWindow) {
-        if (completedSteps > 0 && paceMs > 0) {
+        if (requestCount > 0 && paceMs > 0) {
           await sleepMs(paceMs)
         }
+        requestCount++
 
-        const url = `https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=${encodeURIComponent(
-          kw
+        const url = `https://services.nvd.nist.gov/rest/json/cves/2.0?${queryType}=${encodeURIComponent(
+          queryValue
         )}&pubStartDate=${encodeURIComponent(win.startIso)}&pubEndDate=${encodeURIComponent(
           win.endIso
         )}&resultsPerPage=${perPage}&startIndex=${startIndex}`
@@ -314,7 +384,7 @@ export async function fetchLatestNvdCves({
         }
 
         if (attemptErr || !data) {
-          errors.push(`${eco} (${win.startIso.slice(0, 10)}): ${attemptErr?.message || 'fetch failed'}`)
+          errors.push(`${eco} [${queryValue}] (${win.startIso.slice(0, 10)}): ${attemptErr?.message || 'fetch failed'}`)
           break
         }
 
@@ -332,9 +402,9 @@ export async function fetchLatestNvdCves({
             cve.descriptions?.[0]?.value ||
             ''
           const metric =
+            cve.metrics?.cvssMetricV40?.[0]?.cvssData ||
             cve.metrics?.cvssMetricV31?.[0]?.cvssData ||
             cve.metrics?.cvssMetricV30?.[0]?.cvssData ||
-            cve.metrics?.cvssMetricV40?.[0]?.cvssData ||
             null
           const score = typeof metric?.baseScore === 'number' ? metric.baseScore : null
           const sev = String(
@@ -347,11 +417,11 @@ export async function fetchLatestNvdCves({
             title: `${eco} ${cve.id} — ${desc.slice(0, 110)}${desc.length > 110 ? '...' : ''}`,
             severity: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(sev) ? sev : 'MEDIUM',
             cvssScore: score,
-            affectedVersions: `${eco} (NIST NVD 官方公告)`,
+            affectedVersions: `${eco} (${queryType === 'virtualMatchString' ? queryValue : 'NIST NVD 官方公告'})`,
             descriptionZh: desc.slice(0, 1200),
             detectionPattern: '',
             remediationZh: `請核對伺服器 ${eco} 版本並參考 NVD 官方修補公告：https://nvd.nist.gov/vuln/detail/${cve.id}`,
-            aiDefenseNoteZh: `來自 NIST NVD 官方同步（近 ${days} 天）的 ${eco} 漏洞情報，已納入 AI 防攻擊知識庫。`,
+            aiDefenseNoteZh: `來自 NIST NVD 官方精準 CPE 同步（近 ${days} 天）的 ${eco} 核心漏洞情報，已納入 AI 防攻擊知識庫。`,
             sourceUrl: `https://nvd.nist.gov/vuln/detail/${cve.id}`,
             publishedAt: cve.published || new Date().toISOString(),
             enabled: true
@@ -372,6 +442,7 @@ export async function fetchLatestNvdCves({
       if (typeof onProgress === 'function') {
         onProgress({
           ecosystem: eco,
+          queryValue,
           completedSteps,
           totalSteps,
           fetchedCount: results.length,
@@ -381,5 +452,5 @@ export async function fetchLatestNvdCves({
     }
   }
 
-  return { results, errors, windowsCount: windows.length }
+  return { results, errors, windowsCount: windows.length, totalSteps }
 }

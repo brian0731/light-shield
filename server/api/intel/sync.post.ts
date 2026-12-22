@@ -1,5 +1,5 @@
 import { createError, getRequestHeader } from 'h3'
-import { fetchLatestNvdCves } from '../../utils/cveCatalog.mjs'
+import { countNvdSyncSteps, fetchLatestNvdCves } from '../../utils/cveCatalog.mjs'
 import { getIntelSyncStatus, updateIntelSyncStatus } from '../../utils/intelSyncState'
 import {
   seedCuratedVulnerabilityIntel,
@@ -54,7 +54,7 @@ export default defineEventHandler(async (event) => {
     ecosystems,
     currentEcosystem: ecosystems[0] || '',
     completedSteps: 0,
-    totalSteps: ecosystems.length * Math.ceil(days / 115),
+    totalSteps: countNvdSyncSteps(ecosystems, days),
     savedCount: 0,
     startedAt: new Date().toISOString(),
     finishedAt: null,
@@ -75,7 +75,7 @@ export default defineEventHandler(async (event) => {
         ecosystems,
         days,
         perPage: 100,
-        maxPerWindow: 200,
+        maxPerWindow: 400,
         apiKey: config.nvdApiKey || '',
         onBatch: async (batchItems: any[]) => {
           for (const item of batchItems) {

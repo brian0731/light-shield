@@ -14,7 +14,9 @@ import {
 import { ShieldStore } from '../server/utils/auditStore.mjs'
 import {
   CURATED_VULN_INTEL,
+  NVD_CPE_TARGETS,
   compileSafePattern,
+  countNvdSyncSteps,
   fetchLatestNvdCves,
   matchDynamicCveRules,
   splitNvdDateWindows
@@ -468,6 +470,15 @@ test('Dynamic Node.js & PHP CVE intel rules detect real exploit payloads and blo
   const disabledIntel = CURATED_VULN_INTEL.map((c) => ({ ...c, enabled: false }))
   assert.equal(matchDynamicCveRules('GET /vendor/phpunit/eval-stdin.php', disabledIntel).length, 0)
 
+  // PHP2Shell (CVE-2026-109618 & CVE-2026-109619) must be present in curated intel with honest boundary
+  const php2shell1 = CURATED_VULN_INTEL.find((c) => c.cveId === 'CVE-2026-109618')
+  const php2shell2 = CURATED_VULN_INTEL.find((c) => c.cveId === 'CVE-2026-109619')
+  assert.ok(php2shell1 && php2shell2)
+  assert.equal(php2shell1.severity, 'CRITICAL')
+  assert.equal(php2shell1.cvssScore, 9.2)
+  assert.equal(php2shell2.severity, 'CRITICAL')
+  assert.equal(php2shell2.cvssScore, 9.2)
+
   // MySQL LOAD_FILE exfiltration rule matches curated MySQL CVE
   const mysqlProbe = evaluateLayer1(
     {
@@ -481,7 +492,7 @@ test('Dynamic Node.js & PHP CVE intel rules detect real exploit payloads and blo
   assert.ok(mysqlProbe.matchedCves.some((c) => c.ecosystem === 'MYSQL'))
 })
 
-test('splitNvdDateWindows chunks 365 days into <=115-day NVD-compliant windows and syncs all 4 ecosystems', async () => {
+test('splitNvdDateWindows chunks 365 days into <=115-day NVD-compliant windows and syncs all 4 ecosystems via precise CPE virtualMatchString + CVSS v4.0', async () => {
   const nowMs = Date.parse('2026-12-22T07:00:00.000Z')
   const windows = splitNvdDateWindows(365, nowMs, 115)
   assert.equal(windows.length, 4)
@@ -490,10 +501,17 @@ test('splitNvdDateWindows chunks 365 days into <=115-day NVD-compliant windows a
     assert.ok(diffDays > 0 && diffDays <= 115)
   }
 
+  assert.equal(countNvdSyncSteps(['NODEJS', 'MYSQL', 'PHP', 'NGINX'], 365), 20)
+  assert.ok(NVD_CPE_TARGETS.PHP.includes('cpe:2.3:a:php:php'))
+
   let calls = 0
+  const queriedCpes = new Set()
   const mockFetcher = async (url) => {
     calls++
-    const kw = new URL(url).searchParams.get('keywordSearch')
+    const parsedUrl = new URL(url)
+    const vms = parsedUrl.searchParams.get('virtualMatchString')
+    assert.ok(vms && vms.startsWith('cpe:2.3:a:'), `Expected CPE virtualMatchString, got: ${url}`)
+    queriedCpes.add(vms)
     return {
       ok: true,
       status: 200,
@@ -505,8 +523,11 @@ test('splitNvdDateWindows chunks 365 days into <=115-day NVD-compliant windows a
               cve: {
                 id: `CVE-2026-${String(calls).padStart(4, '0')}`,
                 published: '2026-11-01T00:00:00.000Z',
-                descriptions: [{ lang: 'en', value: `Mock ${kw} vulnerability` }],
-                metrics: { cvssMetricV31: [{ cvssData: { baseScore: 8.8, baseSeverity: 'HIGH' } }] }
+                descriptions: [{ lang: 'en', value: `Mock ${vms} vulnerability` }],
+                metrics:
+                  calls === 1
+                    ? { cvssMetricV40: [{ cvssData: { baseScore: 9.2, baseSeverity: 'CRITICAL' } }] }
+                    : { cvssMetricV31: [{ cvssData: { baseScore: 8.8, baseSeverity: 'HIGH' } }] }
               }
             }
           ]
@@ -522,8 +543,12 @@ test('splitNvdDateWindows chunks 365 days into <=115-day NVD-compliant windows a
     fetcher: mockFetcher
   })
   assert.equal(res.windowsCount, 4)
-  assert.equal(calls, 16) // 4 ecosystems x 4 windows
-  assert.equal(res.results.length, 16)
+  assert.equal(res.totalSteps, 20)
+  assert.equal(calls, 20) // 5 official CPEs (node, mysql, php, f5:nginx, nginx:nginx) x 4 windows
+  assert.equal(queriedCpes.size, 5)
+  assert.equal(res.results.length, 20)
+  assert.equal(res.results[0].cvssScore, 9.2)
+  assert.equal(res.results[0].severity, 'CRITICAL')
   assert.equal(res.errors.length, 0)
 })
 

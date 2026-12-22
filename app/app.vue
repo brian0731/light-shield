@@ -89,7 +89,8 @@ const intelEcosystem = ref<'ALL' | 'NODEJS' | 'MYSQL' | 'PHP' | 'NGINX'>('ALL')
 const intelSeverity = ref<'ALL' | 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL')
 const intelSearch = ref('')
 const intelPage = ref(1)
-const intelPageSize = 100
+const intelPageSize = ref<number>(100)
+const intelJumpInput = ref('')
 let intelSearchDebounce: ReturnType<typeof setTimeout> | null = null
 const showAddIntelForm = ref(false)
 const intelForm = reactive({
@@ -408,7 +409,7 @@ async function refreshIntel() {
       severity: intelSeverity.value,
       q: intelSearch.value.trim(),
       page: intelPage.value,
-      pageSize: intelPageSize
+      pageSize: intelPageSize.value
     }
   })
   if (intelData.value?.pagination?.page) {
@@ -416,12 +417,37 @@ async function refreshIntel() {
   }
 }
 
+const intelPageNumbers = computed<(number | string)[]>(() => {
+  const total = Math.max(1, Number(intelData.value?.pagination?.totalPages || 1))
+  const current = Math.min(Math.max(1, Number(intelData.value?.pagination?.page || 1)), total)
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, idx) => idx + 1)
+  }
+  const pages: (number | string)[] = [1]
+  if (current > 3) pages.push('...')
+  const start = Math.max(2, current - 1)
+  const end = Math.min(total - 1, current + 1)
+  for (let p = start; p <= end; p++) {
+    pages.push(p)
+  }
+  if (current < total - 2) pages.push('...')
+  pages.push(total)
+  return pages
+})
+
 function goIntelPage(p: number) {
   const maxPage = intelData.value?.pagination?.totalPages || 1
-  const next = Math.min(Math.max(1, p), maxPage)
+  const next = Math.min(Math.max(1, Math.round(p)), maxPage)
   if (next === intelPage.value) return
   intelPage.value = next
   refreshIntel().catch(() => {})
+}
+
+function jumpToIntelPage() {
+  const target = Number(intelJumpInput.value)
+  if (!Number.isFinite(target) || target < 1) return
+  intelJumpInput.value = ''
+  goIntelPage(target)
 }
 
 function clearIntelSearch() {
@@ -1271,7 +1297,7 @@ watch(autoRefresh, () => syncPolling())
 watch(pulseWindow, () => {
   hoveredBucketIdx.value = null
 })
-watch([intelEcosystem, intelSeverity], () => {
+watch([intelEcosystem, intelSeverity, intelPageSize], () => {
   intelPage.value = 1
   if (activeView.value === 'intel') {
     refreshIntel().catch(() => {})
@@ -2714,11 +2740,82 @@ onUnmounted(() => {
               <input
                 v-model="intelSearch"
                 class="input intel-search-input"
-                placeholder="🔍 搜尋全部漏洞（輸入 CVE 編號如 CVE-2025、關鍵字如 php / sql / rce / nginx / mysql / 版本...）"
+                placeholder="🔍 搜尋全部漏洞（輸入 CVE-2026-109618 / PHP2Shell / CVE-2025 / node / mysql / nginx / rce...）"
                 @keyup.enter="intelPage = 1; refreshIntel()"
               />
               <button v-if="intelSearch" class="ghost-sm nowrap-btn" @click="clearIntelSearch">清除搜尋</button>
               <button class="btn-outline nowrap-btn" @click="intelPage = 1; refreshIntel()">搜尋全部</button>
+            </div>
+
+            <!-- Phase 0: Persistent Top Pagination Nav Bar (always visible) -->
+            <div v-if="intelData?.pagination" class="pager-bar pager-bar-top">
+              <div class="pager-meta">
+                <span class="small muted mono">
+                  <template v-if="intelData.pagination.totalFiltered > 0">
+                    顯示第 {{ (intelData.pagination.page - 1) * intelData.pagination.pageSize + 1 }}–{{
+                      Math.min(intelData.pagination.page * intelData.pagination.pageSize, intelData.pagination.totalFiltered)
+                    }} 筆，共 {{ intelData.pagination.totalFiltered }} 筆
+                  </template>
+                  <template v-else>顯示 0 筆（共 0 筆符合條件）</template>
+                </span>
+                <select v-model.number="intelPageSize" class="input compact-select pager-size-select" aria-label="每頁顯示筆數">
+                  <option :value="20">每頁 20 筆</option>
+                  <option :value="50">每頁 50 筆</option>
+                  <option :value="100">每頁 100 筆</option>
+                </select>
+              </div>
+              <div class="pager-controls">
+                <button class="ghost-sm nowrap-btn" :disabled="intelData.pagination.page <= 1" @click="goIntelPage(1)">
+                  « 首頁
+                </button>
+                <button
+                  class="ghost-sm nowrap-btn"
+                  :disabled="intelData.pagination.page <= 1"
+                  @click="goIntelPage(intelData.pagination.page - 1)"
+                >
+                  ‹ 上一頁
+                </button>
+                <div class="pager-pages">
+                  <template v-for="(item, idx) in intelPageNumbers" :key="`top-pg-${idx}-${item}`">
+                    <span v-if="item === '...'" class="pager-ellipsis muted">…</span>
+                    <button
+                      v-else
+                      class="pager-num-btn mono"
+                      :class="{ active: item === intelData.pagination.page }"
+                      @click="goIntelPage(Number(item))"
+                    >
+                      {{ item }}
+                    </button>
+                  </template>
+                </div>
+                <button
+                  class="ghost-sm nowrap-btn"
+                  :disabled="intelData.pagination.page >= intelData.pagination.totalPages"
+                  @click="goIntelPage(intelData.pagination.page + 1)"
+                >
+                  下一頁 ›
+                </button>
+                <button
+                  class="ghost-sm nowrap-btn"
+                  :disabled="intelData.pagination.page >= intelData.pagination.totalPages"
+                  @click="goIntelPage(intelData.pagination.totalPages)"
+                >
+                  末頁 »
+                </button>
+                <div class="pager-jump">
+                  <input
+                    v-model="intelJumpInput"
+                    type="number"
+                    min="1"
+                    :max="intelData.pagination.totalPages"
+                    class="input pager-jump-input mono"
+                    placeholder="頁碼"
+                    aria-label="跳轉至指定頁碼"
+                    @keyup.enter="jumpToIntelPage"
+                  />
+                  <button class="ghost-sm nowrap-btn" @click="jumpToIntelPage">前往</button>
+                </div>
+              </div>
             </div>
 
             <p v-if="!intelData?.items?.length" class="muted small">
@@ -2774,14 +2871,24 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- 100-per-page Pagination Bar -->
-            <div v-if="intelData?.pagination && intelData.pagination.totalPages > 1" class="pager-bar">
-              <span class="small muted mono">
-                顯示第 {{ (intelData.pagination.page - 1) * intelData.pagination.pageSize + 1 }}–{{
-                  Math.min(intelData.pagination.page * intelData.pagination.pageSize, intelData.pagination.totalFiltered)
-                }} 筆，共 {{ intelData.pagination.totalFiltered }} 筆
-              </span>
-              <div class="row-actions">
+            <!-- Phase 0: Persistent Bottom Pagination Nav Bar (always visible) -->
+            <div v-if="intelData?.pagination" class="pager-bar">
+              <div class="pager-meta">
+                <span class="small muted mono">
+                  <template v-if="intelData.pagination.totalFiltered > 0">
+                    顯示第 {{ (intelData.pagination.page - 1) * intelData.pagination.pageSize + 1 }}–{{
+                      Math.min(intelData.pagination.page * intelData.pagination.pageSize, intelData.pagination.totalFiltered)
+                    }} 筆，共 {{ intelData.pagination.totalFiltered }} 筆（第 {{ intelData.pagination.page }} / {{ intelData.pagination.totalPages }} 頁）
+                  </template>
+                  <template v-else>顯示 0 筆（共 0 筆符合條件）</template>
+                </span>
+                <select v-model.number="intelPageSize" class="input compact-select pager-size-select" aria-label="每頁顯示筆數">
+                  <option :value="20">每頁 20 筆</option>
+                  <option :value="50">每頁 50 筆</option>
+                  <option :value="100">每頁 100 筆</option>
+                </select>
+              </div>
+              <div class="pager-controls">
                 <button class="ghost-sm nowrap-btn" :disabled="intelData.pagination.page <= 1" @click="goIntelPage(1)">
                   « 首頁
                 </button>
@@ -2792,9 +2899,19 @@ onUnmounted(() => {
                 >
                   ‹ 上一頁
                 </button>
-                <span class="chip-dark mono">
-                  {{ intelData.pagination.page }} / {{ intelData.pagination.totalPages }}
-                </span>
+                <div class="pager-pages">
+                  <template v-for="(item, idx) in intelPageNumbers" :key="`bot-pg-${idx}-${item}`">
+                    <span v-if="item === '...'" class="pager-ellipsis muted">…</span>
+                    <button
+                      v-else
+                      class="pager-num-btn mono"
+                      :class="{ active: item === intelData.pagination.page }"
+                      @click="goIntelPage(Number(item))"
+                    >
+                      {{ item }}
+                    </button>
+                  </template>
+                </div>
                 <button
                   class="ghost-sm nowrap-btn"
                   :disabled="intelData.pagination.page >= intelData.pagination.totalPages"
@@ -2809,6 +2926,19 @@ onUnmounted(() => {
                 >
                   末頁 »
                 </button>
+                <div class="pager-jump">
+                  <input
+                    v-model="intelJumpInput"
+                    type="number"
+                    min="1"
+                    :max="intelData.pagination.totalPages"
+                    class="input pager-jump-input mono"
+                    placeholder="頁碼"
+                    aria-label="跳轉至指定頁碼"
+                    @keyup.enter="jumpToIntelPage"
+                  />
+                  <button class="ghost-sm nowrap-btn" @click="jumpToIntelPage">前往</button>
+                </div>
               </div>
             </div>
           </section>
@@ -3898,13 +4028,81 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 .pager-bar {
   margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+}
+.pager-bar-top {
+  margin-top: 0;
+  margin-bottom: 14px;
+}
+.pager-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.pager-size-select {
+  width: auto;
+  min-width: 112px;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+}
+.pager-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pager-pages {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pager-num-btn {
+  min-width: 30px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: #cfd4e2;
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.pager-num-btn:hover {
+  border-color: rgba(240, 81, 44, 0.55);
+  color: #fff;
+}
+.pager-num-btn.active {
+  background: var(--ember);
+  border-color: var(--ember);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 0 12px rgba(240, 81, 44, 0.35);
+}
+.pager-ellipsis {
+  padding: 0 4px;
+  font-size: 0.8rem;
+}
+.pager-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+}
+.pager-jump-input {
+  width: 68px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  text-align: center;
 }
 .report-date-bar {
   display: flex;
