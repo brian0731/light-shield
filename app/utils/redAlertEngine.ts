@@ -366,7 +366,8 @@ export function buildIntrusionAlertPayload(input: {
 }
 
 let activeAudioCtx: AudioContext | null = null
-let sirenTimeoutIds: number[] = []
+let sirenLoopTimer: number | null = null
+let activeNodes: Array<{ stop?: () => void; disconnect?: () => void }> = []
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null
@@ -382,10 +383,23 @@ function getAudioContext(): AudioContext | null {
 }
 
 export function stopAlertAudio() {
-  for (const id of sirenTimeoutIds) {
-    window.clearTimeout(id)
+  if (sirenLoopTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(sirenLoopTimer)
+    sirenLoopTimer = null
   }
-  sirenTimeoutIds = []
+  for (const node of activeNodes) {
+    try {
+      node.stop?.()
+    } catch {
+      // already stopped
+    }
+    try {
+      node.disconnect?.()
+    } catch {
+      // ignore
+    }
+  }
+  activeNodes = []
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel()
@@ -396,15 +410,15 @@ export function stopAlertAudio() {
 }
 
 /**
- * Synthesize a futuristic multi-layered sci-fi Red Alert klaxon (3 rhythmic pulses + sub-bass + HUD ping).
+ * Synthesize a futuristic multi-layered sci-fi Red Alert klaxon burst (2 rhythmic pulses + sub-bass + HUD ping).
  */
-export function playRedAlertSiren(pulses = 3) {
+export function playRedAlertSiren(pulses = 2) {
   const ctx = getAudioContext()
   if (!ctx) return
 
   const now = ctx.currentTime + 0.03
   for (let i = 0; i < pulses; i++) {
-    const t0 = now + i * 0.72
+    const t0 = now + i * 0.78
 
     // 1. Sub-bass impact pulse
     const subOsc = ctx.createOscillator()
@@ -418,6 +432,7 @@ export function playRedAlertSiren(pulses = 3) {
     subOsc.connect(subGain).connect(ctx.destination)
     subOsc.start(t0)
     subOsc.stop(t0 + 0.38)
+    activeNodes.push(subOsc, subGain)
 
     // 2. Futuristic dual-detuned cyber klaxon sweep through resonant low-pass filter
     const filter = ctx.createBiquadFilter()
@@ -451,6 +466,7 @@ export function playRedAlertSiren(pulses = 3) {
     oscB.connect(filter)
     oscB.start(t0)
     oscB.stop(t0 + 0.6)
+    activeNodes.push(oscA, oscB, filter, masterGain)
 
     // 3. Crisp sci-fi HUD targeting chime at end of each pulse
     const ping = ctx.createOscillator()
@@ -464,7 +480,49 @@ export function playRedAlertSiren(pulses = 3) {
     ping.connect(pingGain).connect(ctx.destination)
     ping.start(t0 + 0.44)
     ping.stop(t0 + 0.64)
+    activeNodes.push(ping, pingGain)
   }
+
+  // Prune finished references periodically to keep array tiny
+  if (activeNodes.length > 60) {
+    activeNodes = activeNodes.slice(-30)
+  }
+}
+
+/**
+ * Continuously loop the futuristic Red Alert siren until stopAlertAudio() is called
+ * (when IP is blocked AND Virtual Patch is enabled, or Node 0 manually mutes).
+ */
+export function startRedAlertSirenLoop(intervalMs = 2200) {
+  if (typeof window === 'undefined') return
+  if (sirenLoopTimer !== null) {
+    window.clearInterval(sirenLoopTimer)
+    sirenLoopTimer = null
+  }
+  playRedAlertSiren(2)
+  sirenLoopTimer = window.setInterval(() => {
+    playRedAlertSiren(2)
+  }, Math.max(1500, intervalMs))
+}
+
+/**
+ * Crisp single confirmation beep when Stage 1 (IP Blocked) finishes while awaiting Stage 2 (Virtual Patch).
+ */
+export function playStageConfirmPing() {
+  const ctx = getAudioContext()
+  if (!ctx) return
+  const now = ctx.currentTime + 0.02
+  const osc = ctx.createOscillator()
+  const gain = ctx.createGain()
+  osc.type = 'triangle'
+  osc.frequency.setValueAtTime(740, now)
+  osc.frequency.setValueAtTime(987.77, now + 0.09)
+  gain.gain.setValueAtTime(0.001, now)
+  gain.gain.linearRampToValueAtTime(0.14, now + 0.02)
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34)
+  osc.connect(gain).connect(ctx.destination)
+  osc.start(now)
+  osc.stop(now + 0.36)
 }
 
 /**
