@@ -1468,21 +1468,23 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <!-- Bottom Region Bars (exact CY·FOCUS layout: count | ember bar | City, Country) -->
+              <!-- Bottom Region Mini-Boxes (4 per row) -->
               <div class="region-bars">
-                <div v-if="projectedMap.topLocations.length === 0" class="muted small">
+                <div v-if="projectedMap.topLocations.length === 0" class="muted small region-empty">
                   等待真實公網事件或封鎖紀錄進入...
                 </div>
                 <div
                   v-for="loc in projectedMap.topLocations"
                   :key="loc.label"
-                  class="region-row region-clickable"
+                  class="region-box"
+                  :title="`${loc.label} · ${loc.count} 次（${loc.ips?.length || 0} 個 IP）`"
                   @click="focusLocationOnMap(loc)"
                 >
                   <div class="region-top">
                     <span class="mono region-count">{{ loc.count }}</span>
-                    <span class="region-name">{{ loc.label }}</span>
+                    <span class="region-cc mono">{{ loc.countryCode || '--' }}</span>
                   </div>
+                  <div class="region-name">{{ loc.label }}</div>
                   <div class="region-track">
                     <div class="region-fill" :style="{ width: `${loc.barPct}%` }"></div>
                   </div>
@@ -2679,22 +2681,58 @@ code {
   border-radius: 8px;
 }
 
-/* Region horizontal ember bars */
+/* Region mini-box grid (4 per row) */
 .region-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.region-empty {
+  grid-column: 1 / -1;
+}
+.region-box {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  flex: 1;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
 }
-.region-row { display: flex; flex-direction: column; gap: 4px; }
+.region-box:hover {
+  background: rgba(240, 81, 44, 0.08);
+  border-color: rgba(240, 81, 44, 0.45);
+  transform: translateY(-1px);
+}
 .region-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 0.8rem;
+  gap: 6px;
 }
-.region-count { color: #e2e4ec; font-weight: 700; }
-.region-name { color: var(--muted); }
+.region-count {
+  color: #fff;
+  font-size: 1.08rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.region-cc {
+  font-size: 0.68rem;
+  color: #ffb09c;
+  background: rgba(240, 81, 44, 0.16);
+  border: 1px solid rgba(240, 81, 44, 0.32);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+.region-name {
+  font-size: 0.78rem;
+  color: #cfd3df;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .region-track {
   height: 4px;
   border-radius: 999px;
@@ -3143,6 +3181,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 /* Responsive */
 @media (max-width: 1220px) {
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .region-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .command-grid, .two-col { grid-template-columns: 1fr; }
   .blocker-grid { grid-template-columns: 1fr; }
 }

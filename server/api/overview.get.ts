@@ -211,7 +211,7 @@ function buildMonitorTelemetry(
   const maxRegionCount = Math.max(1, ...Object.values(regionSummaryMap).map((r) => r.count))
   const topLocations = Object.values(regionSummaryMap)
     .sort((a, b) => b.count - a.count)
-    .slice(0, 6)
+    .slice(0, 8)
     .map((r) => ({
       ...r,
       barPct: Math.max(6, Math.round((r.count / maxRegionCount) * 100))
