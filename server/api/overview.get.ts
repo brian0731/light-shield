@@ -382,6 +382,10 @@ export default defineEventHandler(async (event) => {
       configured: difyConfigured,
       mode: config.difyMode || 'workflow'
     },
+    googleMaps: {
+      configured: Boolean(config.googleMapsApiKey),
+      apiKey: config.googleMapsApiKey || ''
+    },
     allowlist,
     clientIp: event.context.shieldClientIp || '',
     dashboardAllowlistOnly: config.dashboardAllowlistOnly,

@@ -100,6 +100,10 @@ export function getShieldConfig(event?: H3Event) {
     trustCfConnectingIp: parseBooleanFlag(
       envTrustCf !== undefined ? envTrustCf : rc.trustCfConnectingIp,
       false
-    )
+    ),
+    googleMapsApiKey:
+      getEnvValue('GOOGLE_MAPS_API_KEY', dotEnv) ||
+      getEnvValue('NUXT_GOOGLE_MAPS_API_KEY', dotEnv) ||
+      String(rc.googleMapsApiKey || '')
   }
 }

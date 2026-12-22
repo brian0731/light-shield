@@ -10,6 +10,7 @@ export default defineNuxtConfig({
     tempBlockMinutes: Number(process.env.TEMP_BLOCK_MINUTES || 30),
     dashboardAllowlistOnly: process.env.DASHBOARD_ALLOWLIST_ONLY === 'true',
     trustCfConnectingIp: process.env.TRUST_CF_CONNECTING_IP === 'true',
+    googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY || '',
     public: {
       appName: 'Light Shield · 光之協定伺服器防護中心',
       protocolVersion: '0.2.0',
