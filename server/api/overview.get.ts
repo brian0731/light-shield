@@ -396,7 +396,10 @@ export default defineEventHandler(async (event) => {
     virtualPatches: {
       total: virtualPatches.length,
       active: virtualPatches.filter((p: any) => p.status === 'ACTIVE').length,
-      draft: virtualPatches.filter((p: any) => p.status === 'DRAFT').length
+      draft: virtualPatches.filter((p: any) => p.status === 'DRAFT').length,
+      activeRuleKeys: virtualPatches
+        .filter((p: any) => p.status === 'ACTIVE')
+        .map((p: any) => String(p.ruleKey || ''))
     },
     allowlist,
     clientIp: event.context.shieldClientIp || '',

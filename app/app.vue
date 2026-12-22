@@ -52,8 +52,18 @@ const alertNeutralizedState = ref(false)
 const alertSoundEnabled = ref(true)
 const alertVoiceEnabled = ref(true)
 const alertLangMode = ref<AlertLangMode>('both')
+const alertPatchBusy = ref(false)
+const alertPatchStatusMsg = ref('')
+const alertDrillPatchEnabled = ref(false)
 let lastRealAlertAtMs = 0
 let alertNeutralizeTimer: ReturnType<typeof setTimeout> | null = null
+
+const isRecommendedPatchLiveActive = computed(() => {
+  const key = activeIntrusionAlert.value?.recommendedPatch?.ruleKey
+  if (!key) return false
+  const activeKeys: string[] = overview.value?.virtualPatches?.activeRuleKeys || []
+  return activeKeys.includes(key)
+})
 let gmapInstance: any = null
 let gmapProjectionOverlay: any = null
 let gmapOverlays: any[] = []
@@ -1419,6 +1429,9 @@ function openIntrusionAlert(payload: IntrusionAlertPayload) {
     alertNeutralizeTimer = null
   }
   alertNeutralizedState.value = false
+  alertPatchBusy.value = false
+  alertPatchStatusMsg.value = ''
+  alertDrillPatchEnabled.value = false
   activeIntrusionAlert.value = payload
   playIntrusionAudio(payload)
 
@@ -1472,7 +1485,72 @@ function dismissIntrusionAlert() {
     alertNeutralizeTimer = null
   }
   alertNeutralizedState.value = false
+  alertPatchStatusMsg.value = ''
+  alertDrillPatchEnabled.value = false
   activeIntrusionAlert.value = null
+}
+
+async function activatePatchFromRedAlert(forceReal = false) {
+  const alert = activeIntrusionAlert.value
+  if (!alert || !alert.recommendedPatch?.supported) return
+  stopAlertAudio()
+
+  // In Drill mode (unless Node 0 explicitly clicks "真實啟用到伺服器"), simulate safely without touching prod Nginx
+  if (alert.isDrill && !forceReal) {
+    alertDrillPatchEnabled.value = true
+    alertPatchStatusMsg.value = `✅ [演習模擬] 已開啟專屬補丁 ${alert.recommendedPatch.cveId}（DRILL 模式未修改真實伺服器 Nginx）`
+    if (alertSoundEnabled.value) playDefenseEngagedSound()
+    if (fxEngine && cyberFxEnabled.value && typeof alert.geoLat === 'number' && typeof alert.geoLon === 'number') {
+      fxEngine.launchMissile({
+        fromLat: alert.geoLat,
+        fromLon: alert.geoLon,
+        fromLabel: alert.geoLabel,
+        ip: alert.ip,
+        severity: 'CRITICAL',
+        blocked: true,
+        statusLabel: `🛡️ ${alert.recommendedPatch.cveId} 403`,
+        isDemo: true
+      })
+    }
+    return
+  }
+
+  alertPatchBusy.value = true
+  alertPatchStatusMsg.value = ''
+  try {
+    const res: any = await $fetch('/api/patches/activate-for-alert', {
+      method: 'POST',
+      body: {
+        ruleKey: alert.recommendedPatch.ruleKey,
+        cveId: alert.recommendedPatch.cveId,
+        method: alert.method,
+        path: alert.path,
+        category: alert.category
+      }
+    })
+    if (alertSoundEnabled.value) playDefenseEngagedSound()
+    const nodeCnt = res?.nginxSync?.counts?.nodejs ?? res?.nginxSync?.activeCount ?? 0
+    const phpCnt = res?.nginxSync?.counts?.php ?? res?.nginxSync?.activeCount ?? 0
+    alertPatchStatusMsg.value = `✅ 已真實核准並開啟 ${res?.item?.cveId || alert.recommendedPatch.cveId} 虛擬補丁！已寫入 Nginx 分流檔（Node ${nodeCnt} 條 / PHP ${phpCnt} 條），同類攻擊第 1 毫秒回 403。`
+    message.value = alertPatchStatusMsg.value
+    await Promise.all([refreshAll(), refreshPatches()])
+    if (fxEngine && cyberFxEnabled.value && typeof alert.geoLat === 'number' && typeof alert.geoLon === 'number') {
+      fxEngine.launchMissile({
+        fromLat: alert.geoLat,
+        fromLon: alert.geoLon,
+        fromLabel: alert.geoLabel,
+        ip: alert.ip,
+        severity: 'CRITICAL',
+        blocked: true,
+        statusLabel: `🛡️ ${alert.recommendedPatch.cveId} ACTIVE`,
+        isDemo: alert.isDrill
+      })
+    }
+  } catch (err: any) {
+    alertPatchStatusMsg.value = `❌ 啟用虛擬補丁失敗：${err?.data?.statusMessage || err?.message || '請檢查連線'}`
+  } finally {
+    alertPatchBusy.value = false
+  }
 }
 
 async function executeAlertDefenseAction(mode: 'block-1h' | 'block-perm' | 'drill-neutralize' | 'goto-patches') {
@@ -3621,6 +3699,111 @@ onUnmounted(() => {
             </button>
           </div>
 
+          <!-- Direct Intrusion-Specific Virtual Patch Shield Activation Card -->
+          <div
+            class="ra-vpatch-box"
+            :class="{
+              'is-active': activeIntrusionAlert.recommendedPatch.supported && (isRecommendedPatchLiveActive || alertDrillPatchEnabled),
+              'is-unsupported': !activeIntrusionAlert.recommendedPatch.supported
+            }"
+          >
+            <div class="ra-vpatch-head">
+              <div class="ra-vpatch-title-group">
+                <span class="ra-vpatch-kicker mono">DIRECT VIRTUAL PATCH SHIELD · 本次入侵專屬虛擬補丁護盾</span>
+                <div class="ra-vpatch-name">
+                  <span v-if="activeIntrusionAlert.recommendedPatch.cveId" class="ra-vpatch-cve mono">
+                    {{ activeIntrusionAlert.recommendedPatch.cveId }}
+                  </span>
+                  <span class="chip-dark mono">{{ activeIntrusionAlert.recommendedPatch.ecosystem }}</span>
+                  <strong>{{ activeIntrusionAlert.recommendedPatch.title }}</strong>
+                </div>
+              </div>
+              <div class="ra-vpatch-status">
+                <span
+                  v-if="!activeIntrusionAlert.recommendedPatch.supported"
+                  class="mini-tag tag-amber mono"
+                >
+                  PORT 22 · NON-HTTP
+                </span>
+                <span
+                  v-else-if="isRecommendedPatchLiveActive"
+                  class="ra-vpatch-active-pill mono"
+                >
+                  ✅ 已在線守護 ACTIVE
+                </span>
+                <span
+                  v-else-if="alertDrillPatchEnabled"
+                  class="ra-vpatch-active-pill mono"
+                >
+                  ✅ [DRILL] 補丁護盾已開啟
+                </span>
+                <span v-else class="mini-tag tag-red mono">
+                  尚未啟用 · STANDBY
+                </span>
+              </div>
+            </div>
+
+            <div class="ra-vpatch-body">
+              <div v-if="activeIntrusionAlert.recommendedPatch.nginxSnippet" class="ra-vpatch-code mono">
+                {{ activeIntrusionAlert.recommendedPatch.nginxSnippet }}
+              </div>
+              <div class="ra-vpatch-desc">
+                <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'">
+                  {{ activeIntrusionAlert.recommendedPatch.reasonZh }}
+                </div>
+                <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="small muted">
+                  {{ activeIntrusionAlert.recommendedPatch.reasonEn }}
+                </div>
+              </div>
+            </div>
+
+            <div v-if="activeIntrusionAlert.recommendedPatch.supported" class="ra-vpatch-actions">
+              <!-- Live Intrusion Direct Enable -->
+              <template v-if="!activeIntrusionAlert.isDrill">
+                <button
+                  v-if="!isRecommendedPatchLiveActive"
+                  class="ra-btn-vpatch nowrap-btn"
+                  :disabled="alertPatchBusy"
+                  @click="activatePatchFromRedAlert(true)"
+                >
+                  {{
+                    alertPatchBusy
+                      ? '正在寫入 Nginx 虛擬補丁...'
+                      : `🛡️ 一鍵直接開啟 ${activeIntrusionAlert.recommendedPatch.cveId} 虛擬補丁護盾（寫入 Nginx）`
+                  }}
+                </button>
+                <span v-else class="ra-vpatch-live-note">
+                  ⚡ 此入侵對應的虛擬補丁護盾已在線生效，後續同類載荷將於 Nginx 第 1 毫秒直接回 403！
+                </span>
+              </template>
+              <!-- Drill Mode: Safe Simulation + Optional Real Enable -->
+              <template v-else>
+                <button
+                  v-if="!alertDrillPatchEnabled"
+                  class="ra-btn-vpatch nowrap-btn"
+                  @click="activatePatchFromRedAlert(false)"
+                >
+                  🛡️ 演習：一鍵模擬開啟 {{ activeIntrusionAlert.recommendedPatch.cveId }} 補丁護盾
+                </button>
+                <button
+                  v-if="!isRecommendedPatchLiveActive"
+                  class="btn-outline nowrap-btn"
+                  :disabled="alertPatchBusy"
+                  @click="activatePatchFromRedAlert(true)"
+                >
+                  {{ alertPatchBusy ? '啟用中...' : '⚡ 同時真實開啟到正式機 Nginx' }}
+                </button>
+                <span v-else class="ra-vpatch-live-note">
+                  ✅ 正式機 Nginx 已啟用此補丁（ACTIVE）
+                </span>
+              </template>
+            </div>
+
+            <div v-if="alertPatchStatusMsg" class="ra-vpatch-msg">
+              {{ alertPatchStatusMsg }}
+            </div>
+          </div>
+
           <!-- BIG TYPOGRAPHY DEFENSE PLAYBOOK (大字如何防禦 · EN + 廣東話) -->
           <div class="ra-defense-header">
             <span class="ra-defense-kicker mono">
@@ -5236,6 +5419,125 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   border-radius: 10px;
   background: rgba(245, 196, 81, 0.08);
   border: 1px dashed rgba(245, 196, 81, 0.42);
+}
+.ra-vpatch-box {
+  margin-bottom: 14px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: rgba(8, 20, 26, 0.88);
+  border: 1px solid rgba(0, 245, 196, 0.42);
+  box-shadow: inset 0 0 24px rgba(0, 245, 196, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ra-vpatch-box.is-active {
+  background: rgba(6, 30, 24, 0.9);
+  border-color: rgba(0, 255, 213, 0.78);
+  box-shadow: 0 0 22px rgba(0, 255, 213, 0.2);
+}
+.ra-vpatch-box.is-unsupported {
+  background: rgba(26, 20, 10, 0.85);
+  border-color: rgba(245, 196, 81, 0.45);
+}
+.ra-vpatch-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ra-vpatch-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ra-vpatch-kicker {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #00ffd5;
+}
+.ra-vpatch-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #fff;
+  font-size: 0.98rem;
+}
+.ra-vpatch-cve {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(0, 245, 196, 0.16);
+  border: 1px solid rgba(0, 245, 196, 0.5);
+  color: #9effef;
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+.ra-vpatch-active-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 255, 213, 0.2);
+  border: 1px solid #00ffd5;
+  color: #a8fff2;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+.ra-vpatch-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ra-vpatch-code {
+  padding: 8px 11px;
+  border-radius: 7px;
+  background: #05080d;
+  border: 1px solid rgba(0, 245, 196, 0.25);
+  color: #7efce4;
+  font-size: 0.82rem;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.ra-vpatch-desc {
+  font-size: 0.88rem;
+  color: #d7ecf0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ra-vpatch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ra-btn-vpatch {
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid #00ffd5;
+  background: linear-gradient(135deg, #0ea881 0%, #0b6e78 100%);
+  color: #fff;
+  font-size: 0.92rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 0 18px rgba(0, 255, 213, 0.3);
+}
+.ra-btn-vpatch:hover { filter: brightness(1.12); }
+.ra-btn-vpatch:disabled { opacity: 0.6; cursor: not-allowed; }
+.ra-vpatch-live-note {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #88ffea;
+}
+.ra-vpatch-msg {
+  padding: 7px 11px;
+  border-radius: 7px;
+  background: rgba(0, 255, 213, 0.12);
+  border: 1px solid rgba(0, 255, 213, 0.4);
+  color: #b7fff3;
+  font-size: 0.84rem;
+  font-weight: 700;
 }
 .ra-defense-header {
   margin-bottom: 10px;

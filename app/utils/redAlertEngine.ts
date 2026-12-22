@@ -15,6 +15,17 @@ export interface DefenseStep {
   yueAction: string
 }
 
+export interface RecommendedAlertPatch {
+  supported: boolean
+  ruleKey: string
+  cveId: string
+  ecosystem: string
+  title: string
+  nginxSnippet: string
+  reasonZh: string
+  reasonEn: string
+}
+
 export interface IntrusionAlertPayload {
   id: string
   isDrill: boolean
@@ -32,6 +43,7 @@ export interface IntrusionAlertPayload {
   summaryEn: string
   summaryYue: string
   steps: DefenseStep[]
+  recommendedPatch: RecommendedAlertPatch
   voiceEn: string
   voiceYue: string
   triggeredAt: string
@@ -98,6 +110,104 @@ export const INTRUSION_DRILL_SCENARIOS: Array<{
     severity: 'CRITICAL'
   }
 ]
+
+function resolveRecommendedPatch(method: string, reqPath: string, category: string): RecommendedAlertPatch {
+  const hay = `${method} ${reqPath} ${category}`.toLowerCase()
+  if (method.toUpperCase() === 'SSH' || /^\/ssh\b/i.test(reqPath) || /\bssh\b.*brute|linux-ssh/i.test(hay)) {
+    return {
+      supported: false,
+      ruleKey: '',
+      cveId: '',
+      ecosystem: 'SSH',
+      title: 'SSH 埠口連線（不經過 Nginx HTTP 虛擬補丁）',
+      nginxSnippet: '',
+      reasonZh: 'SSH（Port 22）唔經 Nginx 入口，請直接按下方「封鎖 IP」並於 aaPanel 防火牆將 SSH 埠收窄至管理白名單。',
+      reasonEn: 'SSH (Port 22) does not pass through Nginx HTTP virtual patches — ban the IP below and lock down port 22 in aaPanel Firewall.'
+    }
+  }
+  if (/x-middleware-subrequest|29927|node-bypass|middleware/.test(hay)) {
+    return {
+      supported: true,
+      ruleKey: 'vp-cve-2025-29927',
+      cveId: 'CVE-2025-29927',
+      ecosystem: 'NODEJS',
+      title: 'Node.js / Next.js x-middleware-subrequest 驗證繞過入口阻斷',
+      nginxSnippet: 'if ($http_x_middleware_subrequest != "") { return 403; }',
+      reasonZh: '於 Nginx 第 1 毫秒直接攔截偽造的 x-middleware-subrequest 標頭，保護所有 Node.js / Nuxt 站點。',
+      reasonEn: 'Blocks forged x-middleware-subrequest headers at the Nginx edge (HTTP 403) before reaching Node.js.'
+    }
+  }
+  if (/%ad-d|allow_url_include|auto_prepend_file|4577|rce-php|php-cgi/.test(hay)) {
+    return {
+      supported: true,
+      ruleKey: 'vp-cve-2024-4577',
+      cveId: 'CVE-2024-4577',
+      ecosystem: 'PHP',
+      title: 'PHP-CGI 軟連字號參數注入 (%AD-d / allow_url_include) 入口阻斷',
+      nginxSnippet: 'if ($request_uri ~* "(%ad-d|allow_url_include|auto_prepend_file)") { return 403; }',
+      reasonZh: '第 1 毫秒於 Nginx 入口直接攔截 PHP-CGI RCE 參數注入載荷，同步寫入 Node 與 PHP 安全分流檔。',
+      reasonEn: 'Drops PHP-CGI argument injection payloads (%AD-d / allow_url_include) at Nginx edge with HTTP 403.'
+    }
+  }
+  if (/eval-stdin|phpunit|9841/.test(hay)) {
+    return {
+      supported: true,
+      ruleKey: 'vp-cve-2017-9841',
+      cveId: 'CVE-2017-9841',
+      ecosystem: 'PHP',
+      title: 'PHPUnit eval-stdin.php / vendor/phpunit 暴露入口阻斷',
+      nginxSnippet: 'if ($request_uri ~* "(eval-stdin\\.php|/vendor/phpunit/)") { return 403; }',
+      reasonZh: '直接於入口封鎖 PHPUnit eval-stdin.php RCE 掃描。',
+      reasonEn: 'Blocks PHPUnit eval-stdin.php RCE probes at the Nginx edge.'
+    }
+  }
+  if (/invokefunction|call_user_func_array|think\\app|20062/.test(hay)) {
+    return {
+      supported: true,
+      ruleKey: 'vp-cve-2018-20062',
+      cveId: 'CVE-2018-20062',
+      ecosystem: 'PHP',
+      title: 'ThinkPHP invokefunction / call_user_func_array 入口阻斷',
+      nginxSnippet: 'if ($request_uri ~* "(invokefunction|call_user_func_array|think\\\\app)") { return 403; }',
+      reasonZh: '於進入 PHP-FPM 前直接以 403 擋下 ThinkPHP RCE 查詢載荷。',
+      reasonEn: 'Drops ThinkPHP invokefunction RCE payloads before PHP-FPM.'
+    }
+  }
+  if (/_ignition|phar:\/\/|3129/.test(hay)) {
+    return {
+      supported: true,
+      ruleKey: 'vp-cve-2021-3129',
+      cveId: 'CVE-2021-3129',
+      ecosystem: 'PHP',
+      title: 'Laravel Ignition execute-solution / phar:// 入口阻斷',
+      nginxSnippet: 'if ($request_uri ~* "(/_ignition/execute-solution|phar://)") { return 403; }',
+      reasonZh: '第 1 毫秒攔截 Laravel Ignition 除錯端點與 phar:// 反序列化。',
+      reasonEn: 'Blocks Laravel Ignition execute-solution and phar:// exploits at edge.'
+    }
+  }
+  if (/sql|load_file|outfile|dumpfile|information_schema|union\s+select|mysql/.test(hay)) {
+    return {
+      supported: true,
+      ruleKey: 'vp-cve-2024-21096-mysql',
+      cveId: 'CVE-2024-21096-MYSQL',
+      ecosystem: 'MYSQL',
+      title: 'MySQL LOAD_FILE / INTO OUTFILE / information_schema 查詢入口阻斷',
+      nginxSnippet: 'if ($args ~* "(load_file\\(|into[\\s+%20]+outfile|into[\\s+%20]+dumpfile|information_schema\\.tables)") { return 403; }',
+      reasonZh: '於 Nginx 查詢參數層直接阻斷 MySQL 讀檔、寫馬與拖庫 SQL 特徵，保護全主機 Node 與 PHP 站點。',
+      reasonEn: 'Blocks MySQL LOAD_FILE / INTO OUTFILE / information_schema exfiltration queries at the Nginx edge.'
+    }
+  }
+  return {
+    supported: true,
+    ruleKey: 'vp-cve-2024-3400-probe',
+    cveId: 'CVE-2024-3400-PROBE',
+    ecosystem: 'NGINX',
+    title: '雲端 Metadata / 資料庫備份檔 (.sql) 與 .env / .git 敏感入口阻斷',
+    nginxSnippet: 'if ($request_uri ~* "(169\\.254\\.169\\.254|/latest/meta-data|backup\\.sql|\\.sql\\.gz|/\\.env|/\\.git/)") { return 403; }',
+    reasonZh: '於入口封鎖常見 .env / .git 密鑰竊取、資料庫備份下載與雲端 Metadata SSRF 探測。',
+    reasonEn: 'Blocks .env, .git, backup.sql downloads, and cloud metadata SSRF probes at the Nginx edge.'
+  }
+}
 
 /**
  * Build large-typography English + Cantonese defense steps tailored to the attack type.
@@ -225,6 +335,8 @@ export function buildIntrusionAlertPayload(input: {
     ]
   }
 
+  const recommendedPatch = resolveRecommendedPatch(method, reqPath, category)
+
   return {
     id: input.id || `alert_${Date.now()}`,
     isDrill: Boolean(input.isDrill),
@@ -246,6 +358,7 @@ export function buildIntrusionAlertPayload(input: {
     summaryEn,
     summaryYue,
     steps,
+    recommendedPatch,
     voiceEn: input.isDrill ? `Drill mode. ${voiceEn}` : voiceEn,
     voiceYue: input.isDrill ? `防禦演習開始。${voiceYue}` : voiceYue,
     triggeredAt: new Date().toISOString()

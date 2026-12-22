@@ -8,6 +8,7 @@ import {
   CURATED_VIRTUAL_PATCH_TEMPLATES,
   compileVirtualPatchNginx,
   evaluateVirtualPatchesOnRequest,
+  matchVirtualPatchForIntrusion,
   syncNginxVirtualPatchesFile,
   validateSafeNginxRegex
 } from '../server/utils/virtualPatchEngine.mjs'
@@ -649,6 +650,30 @@ test('Phase 1 Virtual Patching compiles safe Nginx directives, rejects config in
     assert.equal(sync2.counts.nodejs, 0)
     assert.equal(sync2.counts.php, 0)
     assert.ok(!sync2.content.includes('return 403'))
+
+    // 5. Intrusion-to-Virtual-Patch direct matcher for Red Alert HUD
+    const matchNode = matchVirtualPatchForIntrusion({
+      method: 'GET',
+      path: '/admin',
+      category: 'CVE-2025-29927 x-middleware-subrequest'
+    })
+    assert.equal(matchNode.supported, true)
+    assert.equal(matchNode.ruleKey, 'vp-cve-2025-29927')
+
+    const matchPhp = matchVirtualPatchForIntrusion({
+      method: 'POST',
+      path: '/index.php?%AD-d+allow_url_include=1',
+      category: 'PHP-CGI RCE'
+    })
+    assert.equal(matchPhp.supported, true)
+    assert.equal(matchPhp.ruleKey, 'vp-cve-2024-4577')
+
+    const matchSsh = matchVirtualPatchForIntrusion({
+      method: 'SSH',
+      path: '/ssh/auth',
+      category: 'SSH Brute Force'
+    })
+    assert.equal(matchSsh.supported, false)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

@@ -490,3 +490,130 @@ export async function generateVirtualPatchDraft(cveRecord, difyConfig = {}) {
     aiProvider: 'local-heuristic-draft'
   }
 }
+
+/**
+ * Match an incoming intrusion alert (method, path, category, cveId) to the exact
+ * safe Nginx virtual patch rule that defends against it.
+ */
+export function matchVirtualPatchForIntrusion(intrusion = {}, existingRules = []) {
+  const method = String(intrusion.method || 'GET').toUpperCase()
+  const reqPath = String(intrusion.path || '/')
+  const category = String(intrusion.category || '')
+  const cveId = String(intrusion.cveId || '').trim().toUpperCase()
+  const payload = String(intrusion.payload || '')
+  const hay = `${cveId} ${category} ${reqPath} ${payload}`.toLowerCase()
+
+  // Honest boundary: SSH (Port 22) does not pass through Nginx HTTP virtual patches
+  if (method === 'SSH' || /^\/ssh\b/i.test(reqPath) || /\bssh\b.*brute|linux-ssh/i.test(hay)) {
+    return {
+      supported: false,
+      ruleKey: '',
+      cveId: '',
+      ecosystem: 'SSH',
+      title: 'SSH 埠口連線（不經過 Nginx HTTP）',
+      nginxSnippet: '',
+      reasonZh: 'SSH（Port 22）不經過 Nginx 虛擬補丁，請直接按「封鎖 IP」並於 aaPanel 防火牆將 SSH 埠收窄至白名單 IP。',
+      reasonEn: 'SSH (Port 22) bypasses Nginx HTTP virtual patches. Ban the IP directly and restrict SSH port access in aaPanel Firewall.'
+    }
+  }
+
+  // 1. Exact ruleKey or CVE match in existing rules or curated templates
+  const pool = [...(Array.isArray(existingRules) ? existingRules : []), ...CURATED_VIRTUAL_PATCH_TEMPLATES]
+  if (cveId) {
+    const exact = pool.find((r) => String(r?.cveId || '').toUpperCase() === cveId)
+    if (exact) {
+      const compiled = compileVirtualPatchNginx(exact)
+      if (compiled.ok) {
+        return {
+          supported: true,
+          rule: exact,
+          ruleKey: exact.ruleKey,
+          cveId: exact.cveId,
+          ecosystem: exact.ecosystem || 'WEB',
+          title: exact.title,
+          nginxSnippet: compiled.nginxSnippet,
+          reasonZh: exact.rationaleZh || '精準對應本次入侵漏洞之 Nginx 入口阻斷規則。',
+          reasonEn: `Matches ${exact.cveId} directly at the Nginx edge (HTTP 403).`
+        }
+      }
+    }
+  }
+
+  // 2. Signature / vector match against curated verified virtual patch templates
+  const findTemplate = (key) => {
+    const fromExisting = (Array.isArray(existingRules) ? existingRules : []).find((r) => r?.ruleKey === key)
+    return fromExisting || CURATED_VIRTUAL_PATCH_TEMPLATES.find((t) => t.ruleKey === key) || null
+  }
+
+  let matchedTpl = null
+  if (/x-middleware-subrequest|29927|node-bypass|middleware/.test(hay)) {
+    matchedTpl = findTemplate('vp-cve-2025-29927')
+  } else if (/%ad-d|allow_url_include|auto_prepend_file|4577|rce-php|php-cgi/.test(hay)) {
+    matchedTpl = findTemplate('vp-cve-2024-4577')
+  } else if (/eval-stdin|phpunit|9841/.test(hay)) {
+    matchedTpl = findTemplate('vp-cve-2017-9841')
+  } else if (/invokefunction|call_user_func_array|think\\app|20062/.test(hay)) {
+    matchedTpl = findTemplate('vp-cve-2018-20062')
+  } else if (/_ignition|phar:\/\/|3129/.test(hay)) {
+    matchedTpl = findTemplate('vp-cve-2021-3129')
+  } else if (/load_file|outfile|dumpfile|information_schema|union\s+select|sqli|mysql|sql/.test(hay)) {
+    matchedTpl = findTemplate('vp-cve-2024-21096-mysql')
+  } else if (/169\.254\.169\.254|meta-data|backup\.sql|\.sql\.gz|\.env|\.git|\.\.\//.test(hay)) {
+    matchedTpl = findTemplate('vp-cve-2024-3400-probe')
+  }
+
+  if (matchedTpl) {
+    const compiled = compileVirtualPatchNginx(matchedTpl)
+    if (compiled.ok) {
+      return {
+        supported: true,
+        rule: matchedTpl,
+        ruleKey: matchedTpl.ruleKey,
+        cveId: matchedTpl.cveId,
+        ecosystem: matchedTpl.ecosystem || 'WEB',
+        title: matchedTpl.title,
+        nginxSnippet: compiled.nginxSnippet,
+        reasonZh: matchedTpl.rationaleZh || '可直接於 Nginx 入口第 1 毫秒攔截此類攻擊載荷。',
+        reasonEn: `Blocks this attack signature (${matchedTpl.cveId}) at the Nginx edge with HTTP 403.`
+      }
+    }
+  }
+
+  // 3. Fallback: check if any existing stored rule regex hits this path
+  for (const r of existingRules || []) {
+    const compiled = compileVirtualPatchNginx(r)
+    if (!compiled.ok || !r.matchRegex) continue
+    try {
+      if (new RegExp(r.matchRegex, 'i').test(reqPath)) {
+        return {
+          supported: true,
+          rule: r,
+          ruleKey: r.ruleKey,
+          cveId: r.cveId,
+          ecosystem: r.ecosystem || 'WEB',
+          title: r.title,
+          nginxSnippet: compiled.nginxSnippet,
+          reasonZh: r.rationaleZh || '符合現有虛擬補丁特徵，可直接核准啟用。',
+          reasonEn: `Matched stored virtual patch rule ${r.cveId}.`
+        }
+      }
+    } catch {
+      // ignore invalid regex
+    }
+  }
+
+  // 4. Generic safe edge probe fallback (protects .env/.git/backup/metadata)
+  const genericTpl = findTemplate('vp-cve-2024-3400-probe')
+  const compiled = genericTpl ? compileVirtualPatchNginx(genericTpl) : { ok: false, nginxSnippet: '' }
+  return {
+    supported: Boolean(genericTpl && compiled.ok),
+    rule: genericTpl,
+    ruleKey: genericTpl?.ruleKey || '',
+    cveId: genericTpl?.cveId || 'CVE-2024-3400-PROBE',
+    ecosystem: genericTpl?.ecosystem || 'NGINX',
+    title: genericTpl?.title || '敏感路徑與憑證探測入口阻斷',
+    nginxSnippet: compiled.nginxSnippet || '',
+    reasonZh: '此入侵未對應單一既定 CVE，建議啟用基礎敏感入口防護並至「虛擬補丁護盾」自訂專屬正則。',
+    reasonEn: 'Enable baseline edge protection now or customize a dedicated regex rule in Virtual Patch Shield.'
+  }
+}
