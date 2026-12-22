@@ -599,12 +599,40 @@ test('Phase 1 Virtual Patching compiles safe Nginx directives, rejects config in
     ]
     const sync1 = syncNginxVirtualPatchesFile(mixed, tmpDir)
     assert.equal(sync1.activeCount, 1)
+    assert.equal(sync1.counts.nodejs, 1)
+    assert.equal(sync1.counts.php, 0) // NODEJS-only rule excluded from PHP stack file
     assert.ok(sync1.content.includes('if ($http_x_middleware_subrequest != "") { return 403; }'))
     assert.ok(!sync1.content.includes('allow_url_include'))
+    assert.ok(fs.existsSync(sync1.files.nodejs))
+    assert.ok(fs.existsSync(sync1.files.php))
 
-    // Disable all -> file resets cleanly to 0 rules
+    // Stack-split guardrail: PHP stack file keeps safe PHP/MySQL rules and strips risky `\.php\?` rules
+    const withRiskyPhp = [
+      { ...compiledRules[0], status: 'ACTIVE' }, // NODEJS
+      { ...compiledRules[1], status: 'ACTIVE' }, // PHP CVE-2024-4577 (safe)
+      {
+        ruleKey: 'vp-risky-php-query',
+        cveId: 'CVE-2026-TEST',
+        ecosystem: 'PHP',
+        title: 'Broad .php? test',
+        matchTarget: 'URI',
+        matchRegex: '(\\.php\\?|php://)',
+        status: 'ACTIVE'
+      }
+    ]
+    const syncSplit = syncNginxVirtualPatchesFile(withRiskyPhp, tmpDir)
+    assert.equal(syncSplit.counts.nodejs, 3)
+    assert.equal(syncSplit.counts.php, 1)
+    const phpConf = fs.readFileSync(syncSplit.files.php, 'utf8')
+    assert.ok(phpConf.includes('allow_url_include'))
+    assert.ok(!phpConf.includes('x-middleware-subrequest'))
+    assert.ok(!phpConf.includes('\\.php\\?'))
+
+    // Disable all -> all 3 files reset cleanly to 0 rules
     const sync2 = syncNginxVirtualPatchesFile([{ ...compiledRules[0], status: 'DISABLED' }], tmpDir)
     assert.equal(sync2.activeCount, 0)
+    assert.equal(sync2.counts.nodejs, 0)
+    assert.equal(sync2.counts.php, 0)
     assert.ok(!sync2.content.includes('return 403'))
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })

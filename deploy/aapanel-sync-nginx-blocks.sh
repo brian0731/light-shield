@@ -21,9 +21,13 @@ SHIELD_URL="${SHIELD_URL:-http://127.0.0.1:3030}"
 SHIELD_URL="${SHIELD_URL%/}"
 BLOCKLIST_FILE="${BLOCKLIST_FILE:-${ROOT_DIR}/data/nginx-blocklist.conf}"
 VPATCH_FILE="${VPATCH_FILE:-${ROOT_DIR}/data/nginx-virtual-patches.conf}"
+VPATCH_NODE_FILE="${VPATCH_NODE_FILE:-${ROOT_DIR}/data/nginx-virtual-patches-nodejs.conf}"
+VPATCH_PHP_FILE="${VPATCH_PHP_FILE:-${ROOT_DIR}/data/nginx-virtual-patches-php.conf}"
 HASH_FILE="${ROOT_DIR}/data/.nginx-sync.sha256"
 BLOCK_BACKUP="${ROOT_DIR}/data/.nginx-blocklist.last-good.conf"
 VPATCH_BACKUP="${ROOT_DIR}/data/.nginx-virtual-patches.last-good.conf"
+VPATCH_NODE_BACKUP="${ROOT_DIR}/data/.nginx-virtual-patches-nodejs.last-good.conf"
+VPATCH_PHP_BACKUP="${ROOT_DIR}/data/.nginx-virtual-patches-php.last-good.conf"
 FORCE_RELOAD="${1:-}"
 
 mkdir -p "$(dirname "${BLOCKLIST_FILE}")"
@@ -41,14 +45,20 @@ fi
 if [ ! -f "${VPATCH_FILE}" ]; then
   printf '# Light Shield Phase 1 virtual patches (initialized empty)\n' > "${VPATCH_FILE}"
 fi
+if [ ! -f "${VPATCH_NODE_FILE}" ]; then
+  printf '# Light Shield Phase 1 virtual patches NODEJS (initialized empty)\n' > "${VPATCH_NODE_FILE}"
+fi
+if [ ! -f "${VPATCH_PHP_FILE}" ]; then
+  printf '# Light Shield Phase 1 virtual patches PHP (initialized empty)\n' > "${VPATCH_PHP_FILE}"
+fi
 
 # 2. 合併雜湊檢查
 if command -v sha256sum >/dev/null 2>&1; then
-  NEW_HASH="$(cat "${BLOCKLIST_FILE}" "${VPATCH_FILE}" | sha256sum | awk '{print $1}')"
+  NEW_HASH="$(cat "${BLOCKLIST_FILE}" "${VPATCH_FILE}" "${VPATCH_NODE_FILE}" "${VPATCH_PHP_FILE}" | sha256sum | awk '{print $1}')"
 elif command -v shasum >/dev/null 2>&1; then
-  NEW_HASH="$(cat "${BLOCKLIST_FILE}" "${VPATCH_FILE}" | shasum -a 256 | awk '{print $1}')"
+  NEW_HASH="$(cat "${BLOCKLIST_FILE}" "${VPATCH_FILE}" "${VPATCH_NODE_FILE}" "${VPATCH_PHP_FILE}" | shasum -a 256 | awk '{print $1}')"
 else
-  NEW_HASH="$(cat "${BLOCKLIST_FILE}" "${VPATCH_FILE}" | cksum | awk '{print $1}')"
+  NEW_HASH="$(cat "${BLOCKLIST_FILE}" "${VPATCH_FILE}" "${VPATCH_NODE_FILE}" "${VPATCH_PHP_FILE}" | cksum | awk '{print $1}')"
 fi
 
 OLD_HASH=""
@@ -76,15 +86,18 @@ if [ -z "${NGINX_BIN}" ] || [ ! -x "${NGINX_BIN}" ]; then
   exit 1
 fi
 
-# 4. 先執行 nginx -t 驗證，通過才 reload；失敗則雙檔自動回滾
+# 4. 先執行 nginx -t 驗證，通過才 reload；失敗則全部設定檔自動回滾
 if "${NGINX_BIN}" -t >/dev/null 2>&1; then
   cp "${BLOCKLIST_FILE}" "${BLOCK_BACKUP}"
   cp "${VPATCH_FILE}" "${VPATCH_BACKUP}"
+  cp "${VPATCH_NODE_FILE}" "${VPATCH_NODE_BACKUP}"
+  cp "${VPATCH_PHP_FILE}" "${VPATCH_PHP_BACKUP}"
   "${NGINX_BIN}" -s reload
   printf '%s\n' "${NEW_HASH}" > "${HASH_FILE}"
   DENY_COUNT="$(grep -c '^deny ' "${BLOCKLIST_FILE}" || true)"
-  VPATCH_COUNT="$(grep -c '^if (' "${VPATCH_FILE}" || true)"
-  echo "[Light Shield Nginx Sync] Nginx 重載完成：生效 IP 封鎖 ${DENY_COUNT} 筆 · 入口虛擬補丁 ${VPATCH_COUNT} 條。"
+  VPATCH_NODE_COUNT="$(grep -c '^if (' "${VPATCH_NODE_FILE}" || true)"
+  VPATCH_PHP_COUNT="$(grep -c '^if (' "${VPATCH_PHP_FILE}" || true)"
+  echo "[Light Shield Nginx Sync] Nginx 重載完成：IP 封鎖 ${DENY_COUNT} 筆 · 虛擬補丁 Node=${VPATCH_NODE_COUNT} 條 / PHP=${VPATCH_PHP_COUNT} 條。"
 else
   echo "[Light Shield Nginx Sync] ERROR：nginx -t 檢查失敗，正在自動回滾！" >&2
   if [ -f "${BLOCK_BACKUP}" ]; then
@@ -96,6 +109,16 @@ else
     cp "${VPATCH_BACKUP}" "${VPATCH_FILE}"
   else
     printf '# Light Shield virtual patches rolled back\n' > "${VPATCH_FILE}"
+  fi
+  if [ -f "${VPATCH_NODE_BACKUP}" ]; then
+    cp "${VPATCH_NODE_BACKUP}" "${VPATCH_NODE_FILE}"
+  else
+    printf '# Light Shield virtual patches NODEJS rolled back\n' > "${VPATCH_NODE_FILE}"
+  fi
+  if [ -f "${VPATCH_PHP_BACKUP}" ]; then
+    cp "${VPATCH_PHP_BACKUP}" "${VPATCH_PHP_FILE}"
+  else
+    printf '# Light Shield virtual patches PHP rolled back\n' > "${VPATCH_PHP_FILE}"
   fi
   "${NGINX_BIN}" -t || true
   exit 1

@@ -256,64 +256,109 @@ export function evaluateVirtualPatchesOnRequest(req = {}, rules = []) {
   }
 }
 
+function atomicWriteFile(filePath, content) {
+  const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null
+  if (existing === content) return false
+  const tmpFile = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  try {
+    fs.writeFileSync(tmpFile, content, 'utf8')
+    try {
+      fs.renameSync(tmpFile, filePath)
+    } catch {
+      fs.writeFileSync(filePath, content, 'utf8')
+    }
+  } finally {
+    if (fs.existsSync(tmpFile)) {
+      try {
+        fs.unlinkSync(tmpFile)
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return true
+}
+
 /**
- * Atomically render `data/nginx-virtual-patches.conf` from ACTIVE virtual patches.
- * Valid for `include` inside Nginx `server { ... }` blocks (or aaPanel `extension/` files).
+ * Guardrail for real PHP sites: never include overly broad `.php?` matchers that would
+ * break legitimate dynamic PHP URLs like `index.php?id=123`.
+ */
+export function isRiskyForPhpSites(rule = {}) {
+  const regex = String(rule?.matchRegex || '')
+  return /\\\.php\\\?/i.test(regex)
+}
+
+function renderVirtualPatchFile(headerTitle, compiledEntries) {
+  const bodyLines = []
+  for (const entry of compiledEntries) {
+    bodyLines.push(`# [${entry.ecosystem}] ${entry.safeComment}`)
+    bodyLines.push(entry.nginxSnippet)
+  }
+  return [
+    `# Light Shield Phase 1 · ${headerTitle} (DO NOT EDIT MANUALLY)`,
+    '# Include inside target site `server { ... }` block (or aaPanel `extension/` folder), NOT in `http {}`.',
+    `# Active Node-0-approved virtual patches: ${compiledEntries.length}`,
+    ...bodyLines,
+    ''
+  ].join('\n')
+}
+
+/**
+ * Atomically render 3 synchronized Nginx virtual patch files from ACTIVE rules:
+ * 1. `data/nginx-virtual-patches.conf`         (All active rules — backward compatible)
+ * 2. `data/nginx-virtual-patches-nodejs.conf`  (Node.js / Nuxt sites — all active rules + PHP scanner traps)
+ * 3. `data/nginx-virtual-patches-php.conf`     (PHP / Web sites — PHP/MySQL/Nginx rules, excluding Node-only & `.php?` footguns)
  */
 export function syncNginxVirtualPatchesFile(rules = [], dataDir = path.resolve(process.cwd(), 'data')) {
   fs.mkdirSync(dataDir, { recursive: true })
   const filePath = path.join(dataDir, 'nginx-virtual-patches.conf')
+  const nodejsFilePath = path.join(dataDir, 'nginx-virtual-patches-nodejs.conf')
+  const phpFilePath = path.join(dataDir, 'nginx-virtual-patches-php.conf')
 
-  const activeLines = []
-  const activeRuleKeys = []
-
+  const compiledAll = []
   for (const rule of rules) {
     if (rule?.status !== 'ACTIVE') continue
     const compiled = compileVirtualPatchNginx(rule)
     if (!compiled.ok) continue
+    const ecosystem = String(rule.ecosystem || 'WEB').toUpperCase()
     const safeComment = String(`${rule.cveId} - ${rule.title || ''}`).replace(/[\r\n]/g, ' ').slice(0, 120)
-    activeLines.push(`# [${rule.ecosystem || 'WEB'}] ${safeComment}`)
-    activeLines.push(compiled.nginxSnippet)
-    activeRuleKeys.push(rule.ruleKey)
+    compiledAll.push({
+      ruleKey: rule.ruleKey,
+      ecosystem,
+      safeComment,
+      nginxSnippet: compiled.nginxSnippet,
+      riskyForPhp: isRiskyForPhpSites(rule)
+    })
   }
 
-  const lines = [
-    '# Light Shield Phase 1 · Auto-generated Nginx Virtual Patches (DO NOT EDIT MANUALLY)',
-    '# Include inside target site `server { ... }` block (or aaPanel `extension/` folder), NOT in `http {}`.',
-    `# Active Node-0-approved virtual patches: ${activeRuleKeys.length}`,
-    ...activeLines,
-    ''
-  ]
-  const content = lines.join('\n')
+  // Node.js / Nuxt sites can safely run all rules (blocking PHP scanner probes at the edge is a bonus)
+  const compiledNodejs = compiledAll
+  // PHP / Web sites skip NODEJS-only rules and any broad `\.php\?` pattern that could break normal PHP query URLs
+  const compiledPhp = compiledAll.filter((r) => r.ecosystem !== 'NODEJS' && !r.riskyForPhp)
 
-  const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null
-  const changed = existing !== content
+  const content = renderVirtualPatchFile('Auto-generated Nginx Virtual Patches (ALL)', compiledAll)
+  const nodejsContent = renderVirtualPatchFile('Auto-generated Nginx Virtual Patches (NODEJS / NUXT)', compiledNodejs)
+  const phpContent = renderVirtualPatchFile('Auto-generated Nginx Virtual Patches (PHP / WEB SAFE)', compiledPhp)
 
-  if (changed) {
-    const tmpFile = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
-    try {
-      fs.writeFileSync(tmpFile, content, 'utf8')
-      try {
-        fs.renameSync(tmpFile, filePath)
-      } catch {
-        fs.writeFileSync(filePath, content, 'utf8')
-      }
-    } finally {
-      if (fs.existsSync(tmpFile)) {
-        try {
-          fs.unlinkSync(tmpFile)
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }
+  const changedAll = atomicWriteFile(filePath, content)
+  const changedNode = atomicWriteFile(nodejsFilePath, nodejsContent)
+  const changedPhp = atomicWriteFile(phpFilePath, phpContent)
 
   return {
     filePath,
-    changed,
-    activeCount: activeRuleKeys.length,
-    activeRuleKeys,
+    files: {
+      all: filePath,
+      nodejs: nodejsFilePath,
+      php: phpFilePath
+    },
+    counts: {
+      all: compiledAll.length,
+      nodejs: compiledNodejs.length,
+      php: compiledPhp.length
+    },
+    changed: changedAll || changedNode || changedPhp,
+    activeCount: compiledAll.length,
+    activeRuleKeys: compiledAll.map((r) => r.ruleKey),
     content
   }
 }
@@ -414,7 +459,7 @@ export async function generateVirtualPatchDraft(cveRecord, difyConfig = {}) {
     existingPattern && validateSafeNginxRegex(existingPattern).ok
       ? existingPattern
       : ecosystem === 'PHP'
-        ? '(\\.php\\?|php://|phar://|eval-stdin\\.php)'
+        ? '(php://|phar://|eval-stdin\\.php|auto_prepend_file)'
         : ecosystem === 'MYSQL'
           ? '(load_file\\(|into[\\s+%20]+outfile|information_schema)'
           : ecosystem === 'NODEJS'
