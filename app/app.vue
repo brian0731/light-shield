@@ -3,6 +3,14 @@ type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'reports' | 'vault'
 
 const activeView = ref<NavView>('dashboard')
 const monitorScope = ref<'prod' | 'all'>('prod')
+const pulseWindow = ref<'10m' | '30m' | '1h' | '6h' | '24h'>('24h')
+const pulseWindowOptions = [
+  { key: '10m' as const, label: '10 分鐘', title: '近 10 分鐘' },
+  { key: '30m' as const, label: '30 分鐘', title: '近 30 分鐘' },
+  { key: '1h' as const, label: '1 小時', title: '近 1 小時' },
+  { key: '6h' as const, label: '6 小時', title: '近 6 小時' },
+  { key: '24h' as const, label: '1 天', title: '近 1 天 (24H)' }
+]
 const activeBlockFilter = ref<'all' | 'manual' | 'permanent'>('all')
 const autoRefresh = ref(true)
 const showQuickBlockModal = ref(false)
@@ -551,6 +559,7 @@ const monitorData = computed(() => {
       aiDifyCount: 0,
       severityCounts: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 },
       timeline: [],
+      timelines: {},
       categories: [],
       topAttackers: [],
       liveFeed: [],
@@ -622,9 +631,18 @@ const projectedMap = computed(() => {
   return { server: { ...tm.serverNode, ...srv }, points, topLocations: tm.topLocations || [] }
 })
 
-// 24h Waveform Chart geometry
+// Selectable Timeframe Waveform Chart geometry (10m / 30m / 1h / 6h / 24h)
+const activePulseBuckets = computed(() => {
+  const map = monitorData.value.timelines || {}
+  return map[pulseWindow.value] || monitorData.value.timeline || []
+})
+
+const activePulseTitle = computed(
+  () => pulseWindowOptions.find((o) => o.key === pulseWindow.value)?.title || '近 1 天 (24H)'
+)
+
 const chartGeom = computed(() => {
-  const buckets = monitorData.value.timeline || []
+  const buckets = activePulseBuckets.value
   const w = 820
   const h = 190
   const padL = 34
@@ -637,6 +655,7 @@ const chartGeom = computed(() => {
     4,
     ...buckets.map((b: any) => Math.max(b.total || 0, (b.blocked || 0) + (b.queued || 0)))
   )
+  const labelStep = buckets.length <= 12 ? 2 : 3
   const points = buckets.map((b: any, i: number) => {
     const x = padL + (buckets.length > 1 ? (i / (buckets.length - 1)) * innerW : 0)
     const threats = (b.blocked || 0) + (b.queued || 0)
@@ -651,7 +670,8 @@ const chartGeom = computed(() => {
       total: b.total || 0,
       blocked: b.blocked || 0,
       queued: b.queued || 0,
-      label: b.label
+      label: b.label,
+      showLabel: i % labelStep === 0 || i === buckets.length - 1
     }
   })
   const threatLine = points.map((p: any, idx: number) => `${idx === 0 ? 'M' : 'L'}${p.x},${p.yThreat}`).join(' ')
@@ -959,6 +979,9 @@ function syncPolling() {
 }
 
 watch(autoRefresh, () => syncPolling())
+watch(pulseWindow, () => {
+  hoveredBucketIdx.value = null
+})
 watch(
   [activeView, useGoogleMap, () => overview.value?.googleMaps?.apiKey],
   () => {
@@ -1590,18 +1613,31 @@ onUnmounted(() => {
             </div>
           </section>
 
-          <!-- Bottom Full-Width 24h Attack Pulse Waveform -->
+          <!-- Bottom Full-Width Selectable Attack Pulse Waveform -->
           <section class="panel">
             <div class="panel-head">
               <div>
-                <h2>24 小時攻擊脈衝趨勢</h2>
+                <h2>攻擊脈衝趨勢（{{ activePulseTitle }}）</h2>
                 <p class="muted small">紅線：威脅攔截與待簽核 ｜ 綠線：總檢核流量</p>
               </div>
-              <div v-if="hoveredPoint" class="mono readout-pill">
-                <span>{{ hoveredPoint.label }}</span>
-                <span class="txt-ember">威脅 {{ hoveredPoint.threats }}</span>
-                <span class="txt-amber">攔截 {{ hoveredPoint.blocked }}</span>
-                <span class="txt-green">總計 {{ hoveredPoint.total }}</span>
+              <div class="row-actions" style="align-items: center;">
+                <div class="seg-group" role="tablist" aria-label="攻擊脈衝時間範圍">
+                  <button
+                    v-for="opt in pulseWindowOptions"
+                    :key="opt.key"
+                    class="seg-btn"
+                    :class="{ active: pulseWindow === opt.key }"
+                    @click="pulseWindow = opt.key"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+                <div v-if="hoveredPoint" class="mono readout-pill">
+                  <span>{{ hoveredPoint.label }}</span>
+                  <span class="txt-ember">威脅 {{ hoveredPoint.threats }}</span>
+                  <span class="txt-amber">攔截 {{ hoveredPoint.blocked }}</span>
+                  <span class="txt-green">總計 {{ hoveredPoint.total }}</span>
+                </div>
               </div>
             </div>
 
@@ -1641,7 +1677,7 @@ onUnmounted(() => {
                     :fill="pt.threats > 0 ? '#ff5d3a' : '#565a68'"
                   />
                   <text
-                    v-if="pt.idx % 3 === 0 || pt.idx === chartGeom.points.length - 1"
+                    v-if="pt.showLabel"
                     :x="pt.x"
                     :y="chartGeom.h - 6"
                     text-anchor="middle"

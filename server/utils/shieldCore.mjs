@@ -139,6 +139,59 @@ export function isLocalHostHeader(host = '') {
   return hostOnly === '127.0.0.1' || hostOnly === 'localhost' || hostOnly === '::1'
 }
 
+export const TIMELINE_WINDOWS = {
+  '10m': { labelZh: '近 10 分鐘', bucketCount: 10, bucketMs: 60_000 },
+  '30m': { labelZh: '近 30 分鐘', bucketCount: 15, bucketMs: 2 * 60_000 },
+  '1h': { labelZh: '近 1 小時', bucketCount: 12, bucketMs: 5 * 60_000 },
+  '6h': { labelZh: '近 6 小時', bucketCount: 18, bucketMs: 20 * 60_000 },
+  '24h': { labelZh: '近 1 天', bucketCount: 24, bucketMs: 60 * 60_000 }
+}
+
+/**
+ * Bucket security events into evenly spaced local-time slots for a given timeframe.
+ */
+export function buildTimelineBuckets(events = [], windowKey = '24h', nowMs = Date.now()) {
+  const spec = TIMELINE_WINDOWS[windowKey] || TIMELINE_WINDOWS['24h']
+  const { bucketCount, bucketMs } = spec
+  const latestSlotMs = Math.floor(nowMs / bucketMs) * bucketMs
+  const oldestMs = latestSlotMs - (bucketCount - 1) * bucketMs
+  const endMs = latestSlotMs + bucketMs
+
+  const buckets = Array.from({ length: bucketCount }, (_, idx) => {
+    const slotMs = oldestMs + idx * bucketMs
+    const d = new Date(slotMs)
+    const hh = String(d.getHours()).padStart(2, '0')
+    const mm = String(d.getMinutes()).padStart(2, '0')
+    return {
+      slotMs,
+      label: `${hh}:${mm}`,
+      total: 0,
+      blocked: 0,
+      queued: 0,
+      allowed: 0,
+      prodAttacks: 0,
+      testAttacks: 0
+    }
+  })
+
+  for (const ev of events) {
+    const tsMs = Date.parse(ev?.timestamp || '')
+    if (!Number.isFinite(tsMs) || tsMs < oldestMs || tsMs >= endMs) continue
+    const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((tsMs - oldestMs) / bucketMs)))
+    const b = buckets[idx]
+    b.total++
+    if (ev.hybridAction === 'AUTO_TEMP_BLOCK') b.blocked++
+    else if (ev.hybridAction === 'QUEUE_FOR_NODE0') b.queued++
+    else b.allowed++
+    if (ev.hybridAction !== 'ALLOW') {
+      if (ev.isTest) b.testAttacks++
+      else b.prodAttacks++
+    }
+  }
+
+  return buckets
+}
+
 export function isDashboardAccessAllowed(clientIp, allowlist = [], options = {}) {
   const normalized = normalizeIp(clientIp)
   const isLoopbackIp = normalized === '127.0.0.1' || normalized === '::1'

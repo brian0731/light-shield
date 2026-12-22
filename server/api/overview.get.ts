@@ -1,6 +1,6 @@
 import { getGeoCache, getShieldStore } from '../utils/getStore'
 import { getShieldConfig } from '../utils/runtimeConfig'
-import { parseAllowlist } from '../utils/shieldCore.mjs'
+import { buildTimelineBuckets, parseAllowlist } from '../utils/shieldCore.mjs'
 
 const SEVERITY_RANK: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 }
 
@@ -10,34 +10,16 @@ function buildMonitorTelemetry(
   geoMap: Record<string, any>,
   includeBlocksInMap = true
 ) {
-  const now = new Date()
-  const currentHourMs = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-    now.getHours(),
-    0,
-    0,
-    0
-  ).getTime()
+  const nowMs = Date.now()
+  const timelines = {
+    '10m': buildTimelineBuckets(events, '10m', nowMs),
+    '30m': buildTimelineBuckets(events, '30m', nowMs),
+    '1h': buildTimelineBuckets(events, '1h', nowMs),
+    '6h': buildTimelineBuckets(events, '6h', nowMs),
+    '24h': buildTimelineBuckets(events, '24h', nowMs)
+  }
+  const buckets = timelines['24h']
 
-  const buckets = Array.from({ length: 24 }, (_, idx) => {
-    const slotMs = currentHourMs - (23 - idx) * 3_600_000
-    const d = new Date(slotMs)
-    const hh = String(d.getHours()).padStart(2, '0')
-    return {
-      slotMs,
-      label: `${hh}:00`,
-      total: 0,
-      blocked: 0,
-      queued: 0,
-      allowed: 0,
-      prodAttacks: 0,
-      testAttacks: 0
-    }
-  })
-
-  const oldestMs = buckets[0].slotMs
   const severityCounts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }
   const categoryMap: Record<string, { category: string; count: number; severity: string }> = {}
   const ipMap: Record<
@@ -59,7 +41,6 @@ function buildMonitorTelemetry(
   let aiDifyCount = 0
 
   for (const ev of events) {
-    const tsMs = Date.parse(ev.timestamp || '')
     const isTest = Boolean(ev.isTest)
     const isThreat = ev.hybridAction !== 'ALLOW'
     const sev = String(ev.severity || 'LOW').toUpperCase()
@@ -71,19 +52,6 @@ function buildMonitorTelemetry(
       aiAnalyzedCount++
       if (String(ev.aiAnalysis.provider).startsWith('dify-') && ev.aiAnalysis.connected) {
         aiDifyCount++
-      }
-    }
-
-    if (Number.isFinite(tsMs) && tsMs >= oldestMs) {
-      const idx = Math.min(23, Math.max(0, Math.floor((tsMs - oldestMs) / 3_600_000)))
-      const b = buckets[idx]
-      b.total++
-      if (ev.hybridAction === 'AUTO_TEMP_BLOCK') b.blocked++
-      else if (ev.hybridAction === 'QUEUE_FOR_NODE0') b.queued++
-      else b.allowed++
-      if (isThreat) {
-        if (isTest) b.testAttacks++
-        else b.prodAttacks++
       }
     }
 
@@ -313,6 +281,7 @@ function buildMonitorTelemetry(
     aiDifyCount,
     severityCounts,
     timeline: buckets,
+    timelines,
     categories,
     topAttackers,
     liveFeed,

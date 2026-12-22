@@ -9,6 +9,7 @@ import { GeoCache, isNonPublicOrTestIp } from '../server/utils/geoLookup.mjs'
 import { analyzeWithDify } from '../server/utils/difyClient.mjs'
 import { generateDualDailyReports } from '../server/utils/reportBuilder.mjs'
 import {
+  buildTimelineBuckets,
   evaluateLayer1,
   isDashboardAccessAllowed,
   normalizeIp,
@@ -386,4 +387,32 @@ test('GeoCache labels RFC5737/private IPs honestly and caches public GeoIP looku
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('buildTimelineBuckets slices events accurately across 10m, 30m, 1h, 6h, and 24h windows', () => {
+  const nowMs = Date.parse('2026-12-22T06:00:00.000Z')
+  const events = [
+    { timestamp: new Date(nowMs - 3 * 60_000).toISOString(), hybridAction: 'AUTO_TEMP_BLOCK', isTest: false },
+    { timestamp: new Date(nowMs - 20 * 60_000).toISOString(), hybridAction: 'QUEUE_FOR_NODE0', isTest: false },
+    { timestamp: new Date(nowMs - 3 * 3_600_000).toISOString(), hybridAction: 'AUTO_TEMP_BLOCK', isTest: false },
+    { timestamp: new Date(nowMs - 12 * 3_600_000).toISOString(), hybridAction: 'ALLOW', isTest: false }
+  ]
+
+  const sumTotal = (buckets) => buckets.reduce((acc, b) => acc + b.total, 0)
+  const b10m = buildTimelineBuckets(events, '10m', nowMs)
+  const b30m = buildTimelineBuckets(events, '30m', nowMs)
+  const b1h = buildTimelineBuckets(events, '1h', nowMs)
+  const b6h = buildTimelineBuckets(events, '6h', nowMs)
+  const b24h = buildTimelineBuckets(events, '24h', nowMs)
+
+  assert.equal(b10m.length, 10)
+  assert.equal(sumTotal(b10m), 1)
+  assert.equal(b30m.length, 15)
+  assert.equal(sumTotal(b30m), 2)
+  assert.equal(b1h.length, 12)
+  assert.equal(sumTotal(b1h), 2)
+  assert.equal(b6h.length, 18)
+  assert.equal(sumTotal(b6h), 3)
+  assert.equal(b24h.length, 24)
+  assert.equal(sumTotal(b24h), 4)
 })
