@@ -4,6 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
+import {
+  CURATED_VIRTUAL_PATCH_TEMPLATES,
+  compileVirtualPatchNginx,
+  evaluateVirtualPatchesOnRequest,
+  syncNginxVirtualPatchesFile,
+  validateSafeNginxRegex
+} from '../server/utils/virtualPatchEngine.mjs'
 import { ShieldStore } from '../server/utils/auditStore.mjs'
 import {
   CURATED_VULN_INTEL,
@@ -518,4 +525,63 @@ test('splitNvdDateWindows chunks 365 days into <=115-day NVD-compliant windows a
   assert.equal(calls, 16) // 4 ecosystems x 4 windows
   assert.equal(res.results.length, 16)
   assert.equal(res.errors.length, 0)
+})
+
+test('Phase 1 Virtual Patching compiles safe Nginx directives, rejects config injection, blocks exploits at 1st packet, and rolls back cleanly', () => {
+  // 1. Config injection & ReDoS MUST be rejected
+  assert.equal(validateSafeNginxRegex('foo"; proxy_pass http://evil; #').ok, false)
+  assert.equal(validateSafeNginxRegex('foo} return 200; {').ok, false)
+  assert.equal(validateSafeNginxRegex('(a+)+$').ok, false)
+  assert.equal(compileVirtualPatchNginx({ matchTarget: 'HEADER', headerName: 'bad;header' }).ok, false)
+
+  // 2. Curated Node.js & PHP virtual patches compile cleanly
+  const compiledRules = CURATED_VIRTUAL_PATCH_TEMPLATES.map((tpl) => {
+    const c = compileVirtualPatchNginx(tpl)
+    assert.equal(c.ok, true, `Template ${tpl.ruleKey} should compile cleanly`)
+    return { ...tpl, status: 'ACTIVE', nginxSnippet: c.nginxSnippet }
+  })
+
+  // 3. Dry-run verification: 1st malicious packet gets 403, normal visitor gets 200
+  const bypassAttempt = evaluateVirtualPatchesOnRequest(
+    { uri: '/admin', headers: { 'x-middleware-subrequest': 'middleware:middleware' } },
+    compiledRules
+  )
+  assert.equal(bypassAttempt.blocked, true)
+  assert.equal(bypassAttempt.httpStatus, 403)
+  assert.equal(bypassAttempt.matched[0].cveId, 'CVE-2025-29927')
+
+  const phpCgiAttempt = evaluateVirtualPatchesOnRequest(
+    { uri: '/index.php?%AD-d+allow_url_include=1' },
+    compiledRules
+  )
+  assert.equal(phpCgiAttempt.blocked, true)
+  assert.equal(phpCgiAttempt.httpStatus, 403)
+  assert.equal(phpCgiAttempt.matched[0].cveId, 'CVE-2024-4577')
+
+  const normalVisit = evaluateVirtualPatchesOnRequest(
+    { uri: '/products/tea-01?page=2', userAgent: 'Mozilla/5.0' },
+    compiledRules
+  )
+  assert.equal(normalVisit.blocked, false)
+  assert.equal(normalVisit.httpStatus, 200)
+
+  // 4. Only ACTIVE rules write into data/nginx-virtual-patches.conf; DRAFT/DISABLED are excluded (rollback!)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-shield-vpatch-'))
+  try {
+    const mixed = [
+      { ...compiledRules[0], status: 'ACTIVE' },
+      { ...compiledRules[1], status: 'DRAFT' }
+    ]
+    const sync1 = syncNginxVirtualPatchesFile(mixed, tmpDir)
+    assert.equal(sync1.activeCount, 1)
+    assert.ok(sync1.content.includes('if ($http_x_middleware_subrequest != "") { return 403; }'))
+    assert.ok(!sync1.content.includes('allow_url_include'))
+
+    // Disable all -> file resets cleanly to 0 rules
+    const sync2 = syncNginxVirtualPatchesFile([{ ...compiledRules[0], status: 'DISABLED' }], tmpDir)
+    assert.equal(sync2.activeCount, 0)
+    assert.ok(!sync2.content.includes('return 403'))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

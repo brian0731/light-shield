@@ -151,3 +151,31 @@ model VulnerabilityIntel {
   @@index([severity])
   @@index([publishedAt])
 }
+
+/// Phase 1: AI-assisted Nginx Virtual Patching Rules (Node 0 Approved -> data/nginx-virtual-patches.conf)
+model VirtualPatchRule {
+  id                 Int       @id @default(autoincrement())
+  ruleKey            String    @unique @db.VarChar(80)
+  cveId              String    @db.VarChar(64)
+  ecosystem          String    @default("OTHER") @db.VarChar(32)
+  title              String    @db.VarChar(255)
+  severity           String    @default("HIGH") @db.VarChar(16)
+  status             String    @default("DRAFT") @db.VarChar(24)
+  matchTarget        String    @default("URI") @db.VarChar(24)
+  headerName         String    @default("") @db.VarChar(64)
+  matchRegex         String    @default("") @db.VarChar(300)
+  layer1Pattern      String    @default("") @db.VarChar(300)
+  nginxSnippet       String    @default("") @db.Text
+  rationaleZh        String    @default("") @db.Text
+  falsePositiveRisk  String    @default("LOW") @db.VarChar(16)
+  triTransparentJson String    @default("") @db.Text
+  aiProvider         String    @default("") @db.VarChar(64)
+  approvedBy         String    @default("") @db.VarChar(64)
+  approvedAt         DateTime?
+  hitCount           Int       @default(0)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([status])
+  @@index([cveId])
+}

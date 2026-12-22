@@ -8,6 +8,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { CURATED_VULN_INTEL } from './cveCatalog.mjs'
+import {
+  buildPatchTriTransparent,
+  compileVirtualPatchNginx,
+  syncNginxVirtualPatchesFile
+} from './virtualPatchEngine.mjs'
 import { getShieldConfig } from './runtimeConfig'
 
 let prismaClientPromise: Promise<any | null> | null = null
@@ -16,6 +21,28 @@ let lastDbError = ''
 let lastDbConnected = false
 
 const LOCAL_INTEL_FILE = path.resolve(process.cwd(), 'data', 'vuln-intel.json')
+const LOCAL_VPATCH_FILE = path.resolve(process.cwd(), 'data', 'virtual-patches.json')
+
+function readLocalVirtualPatches(): any[] {
+  try {
+    if (fs.existsSync(LOCAL_VPATCH_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_VPATCH_FILE, 'utf8'))
+      if (Array.isArray(parsed)) return parsed
+    }
+  } catch {
+    // ignore corrupt fallback file
+  }
+  return []
+}
+
+function writeLocalVirtualPatches(items: any[]) {
+  try {
+    fs.mkdirSync(path.dirname(LOCAL_VPATCH_FILE), { recursive: true })
+    fs.writeFileSync(LOCAL_VPATCH_FILE, JSON.stringify(items, null, 2), 'utf8')
+  } catch {
+    // non-fatal
+  }
+}
 
 function readLocalIntel(): any[] {
   try {
@@ -665,4 +692,196 @@ export async function persistDailyReportToDb(result: any) {
   } catch {
     return false
   }
+}
+
+// ====== PHASE 1: VIRTUAL PATCHING REPOSITORY (MySQL Prisma + Local JSON Fallback) ======
+
+function hydratePatchRow(row: any) {
+  let triTransparent = null
+  if (row?.triTransparent && typeof row.triTransparent === 'object') {
+    triTransparent = row.triTransparent
+  } else if (row?.triTransparentJson) {
+    try {
+      triTransparent = JSON.parse(row.triTransparentJson)
+    } catch {
+      triTransparent = null
+    }
+  }
+  return {
+    ...row,
+    triTransparent: triTransparent || buildPatchTriTransparent(row)
+  }
+}
+
+export async function listVirtualPatches() {
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      const rows = await prisma.virtualPatchRule.findMany({
+        orderBy: [{ status: 'asc' }, { updatedAt: 'desc' }],
+        take: 200
+      })
+      return rows.map(hydratePatchRow)
+    } catch (err: any) {
+      lastDbError = err?.message || lastDbError
+    }
+  }
+  return readLocalVirtualPatches().map(hydratePatchRow)
+}
+
+export async function upsertVirtualPatchRule(spec: any) {
+  const compiled = compileVirtualPatchNginx(spec)
+  if (!compiled.ok) {
+    throw new Error(compiled.error || '虛擬補丁規則編譯失敗')
+  }
+
+  const ruleKey = String(
+    spec.ruleKey || `vp-${String(spec.cveId || 'custom').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+  )
+    .trim()
+    .slice(0, 80)
+
+  const tri = spec.triTransparent || buildPatchTriTransparent(spec)
+  const clean = {
+    ruleKey,
+    cveId: String(spec.cveId || 'CUSTOM').trim().slice(0, 64),
+    ecosystem: String(spec.ecosystem || 'OTHER').trim().toUpperCase().slice(0, 32),
+    title: String(spec.title || ruleKey).trim().slice(0, 255),
+    severity: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(String(spec.severity || '').toUpperCase())
+      ? String(spec.severity).toUpperCase()
+      : 'HIGH',
+    status: ['DRAFT', 'ACTIVE', 'DISABLED'].includes(String(spec.status || '').toUpperCase())
+      ? String(spec.status).toUpperCase()
+      : 'DRAFT',
+    matchTarget: compiled.normalizedTarget,
+    headerName: compiled.headerName || '',
+    matchRegex: compiled.safeRegex || '',
+    layer1Pattern: String(spec.layer1Pattern || compiled.safeRegex || '').slice(0, 300),
+    nginxSnippet: compiled.nginxSnippet,
+    rationaleZh: String(spec.rationaleZh || ''),
+    falsePositiveRisk: ['LOW', 'MEDIUM', 'HIGH'].includes(
+      String(spec.falsePositiveRisk || '').toUpperCase()
+    )
+      ? String(spec.falsePositiveRisk).toUpperCase()
+      : 'LOW',
+    triTransparentJson: JSON.stringify(tri),
+    aiProvider: String(spec.aiProvider || 'node0-manual').slice(0, 64)
+  }
+
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      const saved = await prisma.virtualPatchRule.upsert({
+        where: { ruleKey: clean.ruleKey },
+        update: {
+          title: clean.title,
+          severity: clean.severity,
+          matchTarget: clean.matchTarget,
+          headerName: clean.headerName,
+          matchRegex: clean.matchRegex,
+          layer1Pattern: clean.layer1Pattern,
+          nginxSnippet: clean.nginxSnippet,
+          rationaleZh: clean.rationaleZh,
+          falsePositiveRisk: clean.falsePositiveRisk,
+          triTransparentJson: clean.triTransparentJson,
+          aiProvider: clean.aiProvider
+        },
+        create: clean
+      })
+      return { storage: 'mysql-prisma', item: hydratePatchRow(saved) }
+    } catch (err: any) {
+      lastDbError = err?.message || lastDbError
+    }
+  }
+
+  const local = readLocalVirtualPatches()
+  const idx = local.findIndex((r) => r.ruleKey === clean.ruleKey)
+  const rec = {
+    id: idx >= 0 ? local[idx].id : Date.now() + Math.floor(Math.random() * 1000),
+    ...clean,
+    status: idx >= 0 ? local[idx].status : clean.status,
+    approvedBy: idx >= 0 ? local[idx].approvedBy || '' : '',
+    approvedAt: idx >= 0 ? local[idx].approvedAt || null : null,
+    hitCount: idx >= 0 ? local[idx].hitCount || 0 : 0,
+    updatedAt: new Date().toISOString()
+  }
+  if (idx >= 0) local[idx] = rec
+  else local.unshift(rec)
+  writeLocalVirtualPatches(local)
+  return { storage: 'local-json-fallback', item: hydratePatchRow(rec) }
+}
+
+export async function setVirtualPatchStatus(
+  ruleKey: string,
+  status: 'ACTIVE' | 'DISABLED' | 'DRAFT',
+  approvedBy = ''
+) {
+  const now = new Date()
+  const prisma = await getPrismaClient()
+  let updated: any = null
+
+  if (prisma) {
+    try {
+      updated = await prisma.virtualPatchRule.update({
+        where: { ruleKey },
+        data: {
+          status,
+          ...(status === 'ACTIVE' ? { approvedBy: approvedBy || 'node0-human', approvedAt: now } : {})
+        }
+      })
+    } catch {
+      // fall through to local
+    }
+  }
+
+  if (!updated) {
+    const local = readLocalVirtualPatches()
+    const target = local.find((r) => r.ruleKey === ruleKey)
+    if (!target) return null
+    target.status = status
+    if (status === 'ACTIVE') {
+      target.approvedBy = approvedBy || 'node0-human'
+      target.approvedAt = now.toISOString()
+    }
+    target.updatedAt = now.toISOString()
+    writeLocalVirtualPatches(local)
+    updated = target
+  }
+
+  const all = await listVirtualPatches()
+  const nginxSync = syncNginxVirtualPatchesFile(all)
+  return { item: hydratePatchRow(updated), nginxSync }
+}
+
+export async function rollbackAllVirtualPatches() {
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      await prisma.virtualPatchRule.updateMany({
+        where: { status: 'ACTIVE' },
+        data: { status: 'DISABLED' }
+      })
+    } catch {
+      // fall through
+    }
+  }
+  const local = readLocalVirtualPatches()
+  let localChanged = false
+  for (const r of local) {
+    if (r.status === 'ACTIVE') {
+      r.status = 'DISABLED'
+      r.updatedAt = new Date().toISOString()
+      localChanged = true
+    }
+  }
+  if (localChanged) writeLocalVirtualPatches(local)
+
+  const all = await listVirtualPatches()
+  const nginxSync = syncNginxVirtualPatchesFile(all)
+  return { nginxSync }
+}
+
+export async function syncVirtualPatchesToNginx() {
+  const all = await listVirtualPatches()
+  return syncNginxVirtualPatchesFile(all)
 }

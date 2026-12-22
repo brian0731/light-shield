@@ -1,5 +1,5 @@
 <script setup lang="ts">
-type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'intel' | 'reports' | 'vault'
+type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'patches' | 'intel' | 'reports' | 'vault'
 
 const activeView = ref<NavView>('dashboard')
 const monitorScope = ref<'prod' | 'all'>('prod')
@@ -63,6 +63,27 @@ const busy = ref(false)
 const manualBusy = ref(false)
 const reportBusy = ref(false)
 const intelBusy = ref(false)
+const patchBusy = ref(false)
+const patchData = ref<any>(null)
+const showAddPatchForm = ref(false)
+const patchTestResult = ref<any>(null)
+const patchForm = reactive({
+  cveId: '',
+  ecosystem: 'NODEJS',
+  severity: 'CRITICAL',
+  title: '',
+  matchTarget: 'URI',
+  headerName: '',
+  matchRegex: '',
+  falsePositiveRisk: 'LOW',
+  rationaleZh: ''
+})
+const patchTestForm = reactive({
+  uri: '/admin',
+  headerName: 'x-middleware-subrequest',
+  headerValue: 'middleware:middleware',
+  userAgent: 'Mozilla/5.0'
+})
 const intelData = ref<any>(null)
 const intelEcosystem = ref<'ALL' | 'NODEJS' | 'MYSQL' | 'PHP' | 'NGINX'>('ALL')
 const intelSeverity = ref<'ALL' | 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL')
@@ -243,7 +264,141 @@ function switchView(v: NavView) {
   sidebarOpenMobile.value = false
   if (v === 'intel') {
     refreshIntel().catch(() => {})
+  } else if (v === 'patches') {
+    refreshPatches().catch(() => {})
   }
+}
+
+async function refreshPatches() {
+  patchData.value = await $fetch('/api/patches')
+}
+
+async function generateCuratedPatches() {
+  patchBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch('/api/patches/generate', {
+      method: 'POST',
+      body: { mode: 'curated' }
+    })
+    message.value = `已產生 ${res.count || 0} 筆精選虛擬補丁草案（DRAFT），請由 0 號節點逐一檢視並核准啟用。`
+    await Promise.all([refreshPatches(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '產生虛擬補丁草案失敗'
+  } finally {
+    patchBusy.value = false
+  }
+}
+
+async function generatePatchForCve(cve: any) {
+  patchBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch('/api/patches/generate', {
+      method: 'POST',
+      body: {
+        mode: 'single',
+        cveId: cve.cveId,
+        ecosystem: cve.ecosystem,
+        title: cve.title,
+        severity: cve.severity,
+        descriptionZh: cve.descriptionZh,
+        detectionPattern: cve.detectionPattern
+      }
+    })
+    message.value = `已為 ${cve.cveId} 生成虛擬補丁草案（${res.item?.aiProvider || 'AI'}），已切換至「虛擬補丁護盾」供 0 號節點簽核。`
+    activeView.value = 'patches'
+    await Promise.all([refreshPatches(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || 'AI 生成虛擬補丁失敗'
+  } finally {
+    patchBusy.value = false
+  }
+}
+
+async function createCustomPatch() {
+  patchBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    await $fetch('/api/patches', {
+      method: 'POST',
+      body: { ...patchForm }
+    })
+    message.value = `已建立虛擬補丁草案 ${patchForm.cveId}（待 0 號節點核准啟用）。`
+    patchForm.cveId = ''
+    patchForm.title = ''
+    patchForm.headerName = ''
+    patchForm.matchRegex = ''
+    patchForm.rationaleZh = ''
+    showAddPatchForm.value = false
+    await Promise.all([refreshPatches(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '建立虛擬補丁失敗'
+  } finally {
+    patchBusy.value = false
+  }
+}
+
+async function approvePatch(ruleKey: string) {
+  patchBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch(`/api/patches/${encodeURIComponent(ruleKey)}/approve`, {
+      method: 'POST'
+    })
+    message.value = `0 號節點已核准啟用 ${res.item?.cveId}，已寫入 data/nginx-virtual-patches.conf（目前生效 ${res.nginxSync?.activeCount ?? 0} 條）。`
+    await Promise.all([refreshPatches(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '核准啟用失敗'
+  } finally {
+    patchBusy.value = false
+  }
+}
+
+async function disablePatch(ruleKey: string) {
+  patchBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch(`/api/patches/${encodeURIComponent(ruleKey)}/disable`, {
+      method: 'POST'
+    })
+    message.value = `已停用並回滾 ${res.item?.cveId}，已從 data/nginx-virtual-patches.conf 移除。`
+    await Promise.all([refreshPatches(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '停用回滾失敗'
+  } finally {
+    patchBusy.value = false
+  }
+}
+
+async function rollbackAllPatches() {
+  patchBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    await $fetch('/api/patches/rollback-all', { method: 'POST' })
+    message.value = '已執行緊急一鍵回滾：所有 Nginx 虛擬補丁已停用並清空。'
+    await Promise.all([refreshPatches(), refreshAll()])
+  } finally {
+    patchBusy.value = false
+  }
+}
+
+async function runPatchDryTest(preset?: { uri: string; headerName: string; headerValue: string }) {
+  if (preset) {
+    patchTestForm.uri = preset.uri
+    patchTestForm.headerName = preset.headerName
+    patchTestForm.headerValue = preset.headerValue
+  }
+  patchTestResult.value = await $fetch('/api/patches/test', {
+    method: 'POST',
+    body: { ...patchTestForm }
+  })
 }
 
 async function refreshIntel() {
@@ -1220,6 +1375,17 @@ onUnmounted(() => {
           </button>
           <button
             class="sb-item"
+            :class="{ active: activeView === 'patches' }"
+            @click="switchView('patches')"
+          >
+            <span class="sb-ico">❖</span>
+            <span>虛擬補丁護盾</span>
+            <span v-if="overview?.virtualPatches?.active" class="sb-tag live-tag">
+              {{ overview.virtualPatches.active }}
+            </span>
+          </button>
+          <button
+            class="sb-item"
             :class="{ active: activeView === 'intel' }"
             @click="switchView('intel')"
           >
@@ -2160,7 +2326,229 @@ onUnmounted(() => {
           </section>
         </template>
 
-        <!-- ================= VIEW 4: VULNERABILITY INTEL & PRISMA MYSQL DB ================= -->
+        <!-- ================= VIEW 4: PHASE 1 AI VIRTUAL PATCHING (NGINX ENTRY SHIELD) ================= -->
+        <template v-else-if="activeView === 'patches'">
+          <section class="panel panel-ember">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember">PHASE 1 · LIGHT PROTOCOL HIGH-DIMENSIONAL VIRTUAL PATCHING</div>
+                <h2>AI 虛擬補丁護盾（Nginx 入口第 1 毫秒攔截 · 保護未更新補丁主機）</h2>
+                <p class="muted small">
+                  所有虛擬補丁均經嚴格安全白名單編譯器驗證（防 Nginx 注入與 ReDoS），預設為 <code>DRAFT</code>，須經 0 號節點核准才寫入 <code>data/nginx-virtual-patches.conf</code>。
+                </p>
+              </div>
+              <div class="row-actions">
+                <button class="btn-ember nowrap-btn" :disabled="patchBusy" @click="generateCuratedPatches">
+                  {{ patchBusy ? '產生中...' : '⚡ 產生精選 7 大高危虛擬補丁草案' }}
+                </button>
+                <button class="ghost-sm nowrap-btn" @click="showAddPatchForm = !showAddPatchForm">
+                  {{ showAddPatchForm ? '收合表單' : '+ 新增自訂虛擬補丁' }}
+                </button>
+                <button
+                  v-if="patchData?.stats?.active"
+                  class="btn-danger nowrap-btn"
+                  :disabled="patchBusy"
+                  @click="rollbackAllPatches"
+                >
+                  ↺ 緊急一鍵清空回滾
+                </button>
+              </div>
+            </div>
+
+            <div class="kpi-strip" v-if="patchData">
+              <div class="kpi-box">
+                <div class="kpi-head"><span>生效中入口虛擬補丁</span><span class="delta delta-green">1ST PACKET 403</span></div>
+                <strong class="kpi-val">{{ patchData.stats.active }}</strong>
+                <div class="kpi-sub">已輸出至 data/nginx-virtual-patches.conf</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-head"><span>待 0 號節點簽核草案</span><span class="delta delta-amber">DRAFT</span></div>
+                <strong class="kpi-val">{{ patchData.stats.draft }}</strong>
+                <div class="kpi-sub">未經人類核准絕不自動寫入 Nginx</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-head"><span>已停用／回滾規則</span><span class="delta">DISABLED</span></div>
+                <strong class="kpi-val">{{ patchData.stats.disabled }}</strong>
+                <div class="kpi-sub">可隨時重新核准啟用</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-head"><span>規則安全校驗</span><span class="delta delta-green">ZERO INJECTION</span></div>
+                <strong class="kpi-val" style="font-size: 1.25rem;">白名單編譯</strong>
+                <div class="kpi-sub">僅允許 URI / ARGS / HEADER / UA → 403</div>
+              </div>
+            </div>
+
+            <!-- Custom Virtual Patch Form -->
+            <div v-if="showAddPatchForm" class="inspect-card" style="margin-top: 14px;">
+              <div class="kicker-ember">CREATE STRUCTURED VIRTUAL PATCH (DRAFT)</div>
+              <div class="form-grid" style="margin-top: 8px;">
+                <label class="field"><span>CVE 編號</span><input v-model="patchForm.cveId" placeholder="CVE-2025-29927" class="input" /></label>
+                <label class="field">
+                  <span>生態系</span>
+                  <select v-model="patchForm.ecosystem" class="input">
+                    <option value="NODEJS">NODEJS</option>
+                    <option value="PHP">PHP</option>
+                    <option value="MYSQL">MYSQL</option>
+                    <option value="NGINX">NGINX</option>
+                    <option value="OTHER">OTHER</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>比對目標 matchTarget</span>
+                  <select v-model="patchForm.matchTarget" class="input">
+                    <option value="URI">URI ($request_uri)</option>
+                    <option value="ARGS">ARGS ($args 查詢參數)</option>
+                    <option value="HEADER">HEADER ($http_* 標頭)</option>
+                    <option value="USER_AGENT">USER_AGENT</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>風險等級</span>
+                  <select v-model="patchForm.severity" class="input">
+                    <option value="CRITICAL">CRITICAL</option>
+                    <option value="HIGH">HIGH</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                  </select>
+                </label>
+                <label class="field span2"><span>補丁標題</span><input v-model="patchForm.title" placeholder="例如：阻斷未打補丁的敏感管理路徑" class="input" /></label>
+                <label class="field"><span>Header 名稱（僅 HEADER 用）</span><input v-model="patchForm.headerName" placeholder="x-middleware-subrequest" class="input mono" /></label>
+                <label class="field"><span>偵測正則（HEADER 可留空代表禁止出現）</span><input v-model="patchForm.matchRegex" placeholder="(eval-stdin\.php|phar://)" class="input mono" /></label>
+                <label class="field span3"><span>中文說明與防誤殺依據</span><input v-model="patchForm.rationaleZh" placeholder="說明為何此規則能阻斷攻擊且不傷正常用戶" class="input" /></label>
+                <div class="field" style="justify-content: flex-end;">
+                  <button class="btn-ember nowrap-btn" :disabled="patchBusy" @click="createCustomPatch">建立草案 (DRAFT)</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Live 1st-Packet Dry-Run Verification Box -->
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>即時效果驗證器（測試已啟用虛擬補丁是否第 1 毫秒回 403）</h2>
+                <p class="muted small">核准任一條虛擬補丁後，點下方測試鈕立即確認惡意請求被擋 403、正常訪客放行 200。</p>
+              </div>
+              <div class="row-actions">
+                <button
+                  class="ghost-sm"
+                  @click="runPatchDryTest({ uri: '/admin', headerName: 'x-middleware-subrequest', headerValue: 'middleware:middleware' })"
+                >
+                  測 Node.js 驗證繞過 (CVE-2025-29927)
+                </button>
+                <button
+                  class="ghost-sm"
+                  @click="runPatchDryTest({ uri: '/index.php?%AD-d+allow_url_include=1', headerName: '', headerValue: '' })"
+                >
+                  測 PHP-CGI RCE (CVE-2024-4577)
+                </button>
+                <button
+                  class="ghost-sm"
+                  @click="runPatchDryTest({ uri: '/products/tea-01?page=1', headerName: '', headerValue: '' })"
+                >
+                  測正常訪客請求 (應 200)
+                </button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <label class="field span2"><span>測試 URI / Query</span><input v-model="patchTestForm.uri" class="input mono" /></label>
+              <label class="field"><span>Header 名稱</span><input v-model="patchTestForm.headerName" class="input mono" /></label>
+              <label class="field"><span>Header 值</span><input v-model="patchTestForm.headerValue" class="input mono" /></label>
+            </div>
+            <div class="row-actions" style="margin-top: 10px; align-items: center;">
+              <button class="btn-outline nowrap-btn" @click="runPatchDryTest()">執行虛擬補丁測試</button>
+              <span
+                v-if="patchTestResult"
+                class="mini-tag"
+                :class="patchTestResult.blocked ? 'tag-red' : 'tag-green'"
+              >
+                {{
+                  patchTestResult.blocked
+                    ? `HTTP 403 已於入口攔截！命中 ${patchTestResult.matched.map((m: any) => m.cveId).join(', ')}`
+                    : 'HTTP 200 正常放行（未命中啟用中的虛擬補丁）'
+                }}
+              </span>
+            </div>
+          </section>
+
+          <!-- Virtual Patch Rules List + Nginx File Preview -->
+          <section class="two-col">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>虛擬補丁規則清單（需 0 號節點核准生效）</h2>
+              </div>
+              <p v-if="!patchData?.items?.length" class="muted small">
+                尚無虛擬補丁草案。請點上方「⚡ 產生精選 7 大高危虛擬補丁草案」，或至「漏洞庫 &amp; Prisma DB」針對任一 CVE 點擊「🛡️ AI 生成虛擬補丁」。
+              </p>
+              <div v-else class="list-rows">
+                <div v-for="p in patchData.items" :key="p.ruleKey" class="approval-box" style="margin-top: 0; margin-bottom: 10px;">
+                  <div class="row-between">
+                    <div class="row-badges">
+                      <strong class="mono ip-bright">{{ p.cveId }}</strong>
+                      <span class="chip-dark mono">{{ p.ecosystem }} · {{ p.matchTarget }}</span>
+                      <span
+                        class="mini-tag"
+                        :class="p.status === 'ACTIVE' ? 'tag-green' : p.status === 'DRAFT' ? 'tag-amber' : 'tag-muted'"
+                      >
+                        {{ p.status === 'ACTIVE' ? '● 生效中 (ACTIVE)' : p.status === 'DRAFT' ? '待 0 號核准 (DRAFT)' : '已停用' }}
+                      </span>
+                      <span class="mini-tag" :class="p.falsePositiveRisk === 'LOW' ? 'tag-green' : 'tag-amber'">
+                        誤報風險 {{ p.falsePositiveRisk }}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="small" style="color: #fff; margin-top: 6px;"><strong>{{ p.title }}</strong></div>
+                  <div class="small muted">{{ p.rationaleZh }}</div>
+                  <pre class="vpatch-code">{{ p.nginxSnippet }}</pre>
+                  <div v-if="p.triTransparent" class="small muted" style="margin-top: 6px;">
+                    <div><strong>Self：</strong>{{ p.triTransparent.self }}</div>
+                    <div><strong>Partner：</strong>{{ p.triTransparent.partner }}</div>
+                  </div>
+                  <div class="row-actions" style="margin-top: 10px;">
+                    <button
+                      v-if="p.status !== 'ACTIVE'"
+                      class="btn-ember nowrap-btn"
+                      :disabled="patchBusy"
+                      @click="approvePatch(p.ruleKey)"
+                    >
+                      ✓ 0 號節點核准啟用
+                    </button>
+                    <button
+                      v-if="p.status === 'ACTIVE'"
+                      class="btn-outline nowrap-btn"
+                      :disabled="patchBusy"
+                      @click="disablePatch(p.ruleKey)"
+                    >
+                      ⏸ 停用並回滾
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Nginx 入口虛擬補丁檔案預覽</h2>
+                  <p class="muted small">檔案位置：<code>data/nginx-virtual-patches.conf</code></p>
+                </div>
+              </div>
+              <pre class="report-pre" style="max-height: 360px;">{{ patchData?.nginxSync?.content || '# 尚未啟用虛擬補丁' }}</pre>
+              <div class="inspect-card" style="margin-top: 12px;">
+                <div class="kicker-ember">AAPANEL NGINX 掛載方式（只需設定 1 次）</div>
+                <p class="small muted" style="margin-top: 4px;">
+                  請把下面這一行加在目標網站（如 <code>node_aiecohk.conf</code> 或 PHP 站點）的 <strong><code>server { ... }</code> 區塊內</strong>（或獨立 <code>extension/</code> 檔），<strong>切勿放進 <code>http {}</code></strong>：
+                </p>
+                <pre class="vpatch-code">include /www/wwwroot/node/light-shield/data/nginx-virtual-patches.conf;</pre>
+                <p class="small muted" style="margin-top: 6px;">
+                  加入後，既有的 <code>aapanel-sync-nginx-blocks.sh</code> Cron 就會同時自動驗證 <code>nginx -t</code> 並同步重載 IP 封鎖與虛擬補丁！
+                </p>
+              </div>
+            </div>
+          </section>
+        </template>
+
+        <!-- ================= VIEW 5: VULNERABILITY INTEL & PRISMA MYSQL DB ================= -->
         <template v-else-if="activeView === 'intel'">
           <section class="panel panel-ember">
             <div class="panel-head">
@@ -2363,6 +2751,14 @@ onUnmounted(() => {
                   </div>
                 </div>
                 <div class="row-actions">
+                  <button
+                    class="btn-ember nowrap-btn"
+                    style="padding: 5px 10px; font-size: 0.76rem;"
+                    :disabled="patchBusy"
+                    @click="generatePatchForCve(cve)"
+                  >
+                    🛡️ AI 虛擬補丁
+                  </button>
                   <button
                     class="ghost-sm nowrap-btn"
                     :class="{ 'is-on': cve.enabled }"
@@ -3477,6 +3873,18 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(240, 81, 44, 0.35);
+}
+.vpatch-code {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #07080b;
+  border: 1px solid rgba(240, 81, 44, 0.3);
+  color: #ffb8a5;
+  font-family: Consolas, monospace;
+  font-size: 0.78rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
 }
 .intel-search-bar {
   display: flex;
