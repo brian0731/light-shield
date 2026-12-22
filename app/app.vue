@@ -1,5 +1,5 @@
 <script setup lang="ts">
-type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'reports' | 'vault'
+type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'intel' | 'reports' | 'vault'
 
 const activeView = ref<NavView>('dashboard')
 const monitorScope = ref<'prod' | 'all'>('prod')
@@ -62,6 +62,22 @@ const inspectResult = ref<any>(null)
 const busy = ref(false)
 const manualBusy = ref(false)
 const reportBusy = ref(false)
+const intelBusy = ref(false)
+const intelData = ref<any>(null)
+const intelEcosystem = ref<'ALL' | 'NODEJS' | 'PHP' | 'NGINX'>('ALL')
+const showAddIntelForm = ref(false)
+const intelForm = reactive({
+  cveId: '',
+  ecosystem: 'NODEJS',
+  severity: 'CRITICAL',
+  cvssScore: '',
+  title: '',
+  affectedVersions: '',
+  detectionPattern: '',
+  descriptionZh: '',
+  remediationZh: '',
+  sourceUrl: ''
+})
 const message = ref('')
 const errorMessage = ref('')
 const lastSyncedAt = ref('')
@@ -220,6 +236,88 @@ function applyPreset(p: (typeof presets)[number]) {
 function switchView(v: NavView) {
   activeView.value = v
   sidebarOpenMobile.value = false
+  if (v === 'intel') {
+    refreshIntel().catch(() => {})
+  }
+}
+
+async function refreshIntel() {
+  intelData.value = await $fetch('/api/intel', {
+    query: { ecosystem: intelEcosystem.value }
+  })
+}
+
+async function syncIntel(mode: 'curated' | 'nvd') {
+  intelBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch('/api/intel/sync', {
+      method: 'POST',
+      body: { mode, ecosystems: ['NODEJS', 'PHP'] }
+    })
+    const errText = res?.errors?.length ? `（部分警告：${res.errors.join('; ')}）` : ''
+    message.value =
+      mode === 'nvd'
+        ? `已從 NIST NVD 官方漏洞庫同步 ${res.savedCount || 0} 筆最新 Node.js / PHP CVE（儲存於 ${res.storage}）${errText}`
+        : `已載入 ${res.savedCount || 0} 筆精選 Node.js / PHP / Web 實戰防禦規則（儲存於 ${res.storage}），Layer 1 與 Dify AI 即刻生效！`
+    await Promise.all([refreshIntel(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '同步漏洞情報失敗'
+  } finally {
+    intelBusy.value = false
+  }
+}
+
+async function createIntelRecord() {
+  intelBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    await $fetch('/api/intel', {
+      method: 'POST',
+      body: { ...intelForm }
+    })
+    message.value = `已儲存漏洞情報 ${intelForm.cveId} 並納入即時防禦與 AI 分析庫。`
+    intelForm.cveId = ''
+    intelForm.title = ''
+    intelForm.affectedVersions = ''
+    intelForm.detectionPattern = ''
+    intelForm.descriptionZh = ''
+    intelForm.remediationZh = ''
+    intelForm.sourceUrl = ''
+    showAddIntelForm.value = false
+    await Promise.all([refreshIntel(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '新增漏洞情報失敗'
+  } finally {
+    intelBusy.value = false
+  }
+}
+
+async function toggleIntelRule(cveId: string, enabled: boolean) {
+  intelBusy.value = true
+  try {
+    await $fetch(`/api/intel/${encodeURIComponent(cveId)}`, {
+      method: 'PATCH',
+      body: { enabled }
+    })
+    message.value = `${cveId} 即時防禦已${enabled ? '啟用' : '停用'}。`
+    await refreshIntel()
+  } finally {
+    intelBusy.value = false
+  }
+}
+
+async function removeIntelRule(cveId: string) {
+  intelBusy.value = true
+  try {
+    await $fetch(`/api/intel/${encodeURIComponent(cveId)}`, { method: 'DELETE' })
+    message.value = `已刪除漏洞情報 ${cveId}。`
+    await Promise.all([refreshIntel(), refreshAll()])
+  } finally {
+    intelBusy.value = false
+  }
 }
 
 function escapeHtml(text: string) {
@@ -982,6 +1080,11 @@ watch(autoRefresh, () => syncPolling())
 watch(pulseWindow, () => {
   hoveredBucketIdx.value = null
 })
+watch(intelEcosystem, () => {
+  if (activeView.value === 'intel') {
+    refreshIntel().catch(() => {})
+  }
+})
 watch(
   [activeView, useGoogleMap, () => overview.value?.googleMaps?.apiKey],
   () => {
@@ -1071,6 +1174,17 @@ onUnmounted(() => {
           </button>
           <button
             class="sb-item"
+            :class="{ active: activeView === 'intel' }"
+            @click="switchView('intel')"
+          >
+            <span class="sb-ico">⬢</span>
+            <span>漏洞庫 &amp; Prisma DB</span>
+            <span v-if="overview?.database?.counts?.intel" class="sb-tag">
+              {{ overview.database.counts.intel }}
+            </span>
+          </button>
+          <button
+            class="sb-item"
             :class="{ active: activeView === 'reports' }"
             @click="switchView('reports')"
           >
@@ -1097,6 +1211,10 @@ onUnmounted(() => {
           <div class="sb-stat-line">
             <span class="dot" :class="overview.dify.configured ? 'dot-green' : 'dot-amber'"></span>
             <span>Dify AI：{{ overview.dify.configured ? overview.dify.mode : '本機降級' }}</span>
+          </div>
+          <div class="sb-stat-line">
+            <span class="dot" :class="overview.database?.connected ? 'dot-green' : overview.database?.configured ? 'dot-red' : 'dot-amber'"></span>
+            <span>MySQL DB：{{ overview.database?.connected ? 'Prisma 已連線' : overview.database?.configured ? '連線異常(降級)' : '本機 JSON' }}</span>
           </div>
           <div class="sb-stat-line">
             <span class="dot" :class="overview.auditIntegrity.valid ? 'dot-green' : 'dot-red'"></span>
@@ -1996,7 +2114,154 @@ onUnmounted(() => {
           </section>
         </template>
 
-        <!-- ================= VIEW 4: DAILY DUAL REPORTS (.MD PREVIEW) ================= -->
+        <!-- ================= VIEW 4: VULNERABILITY INTEL & PRISMA MYSQL DB ================= -->
+        <template v-else-if="activeView === 'intel'">
+          <section class="panel panel-ember">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember">MYSQL PRISMA DB + AI VULNERABILITY INTELLIGENCE</div>
+                <h2>Node.js / PHP 漏洞情報庫 &amp; AI 即時防攻擊規則</h2>
+                <p class="muted small">
+                  所有事件、封鎖、報告與 CVE 情報自動存入 MySQL（Prisma ORM），已啟用的偵測正則會直接載入 Layer 1 即時攔截並提供給 Dify AI 研判。
+                </p>
+              </div>
+              <div class="row-actions">
+                <button class="btn-ember nowrap-btn" :disabled="intelBusy" @click="syncIntel('curated')">
+                  {{ intelBusy ? '同步中...' : '⚡ 載入精選 Node.js/PHP 實戰規則' }}
+                </button>
+                <button class="btn-outline nowrap-btn" :disabled="intelBusy" @click="syncIntel('nvd')">
+                  🌐 從官方 NVD 同步最新 CVE
+                </button>
+                <button class="ghost-sm nowrap-btn" @click="showAddIntelForm = !showAddIntelForm">
+                  {{ showAddIntelForm ? '收合表單' : '+ 新增自訂漏洞' }}
+                </button>
+              </div>
+            </div>
+
+            <!-- DB Health & Counts -->
+            <div class="kpi-strip" v-if="overview?.database">
+              <div class="kpi-box">
+                <div class="kpi-head">
+                  <span>資料庫狀態（Prisma MySQL）</span>
+                  <span class="delta" :class="overview.database.connected ? 'delta-green' : 'delta-amber'">
+                    {{ overview.database.connected ? 'CONNECTED' : 'FALLBACK' }}
+                  </span>
+                </div>
+                <strong class="kpi-val" style="font-size: 1.25rem;">
+                  {{ overview.database.connected ? 'MySQL 已連線' : overview.database.configured ? '連線降級中' : '未設 DATABASE_URL' }}
+                </strong>
+                <div class="kpi-sub">
+                  {{ overview.database.error || '於 .env 設定 DATABASE_URL 並執行 npx prisma db push' }}
+                </div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-head"><span>DB 已存安全事件</span><span class="delta delta-ember">ANALYTICS</span></div>
+                <strong class="kpi-val">{{ overview.database.counts?.events ?? 0 }}</strong>
+                <div class="kpi-sub">封鎖紀錄 {{ overview.database.counts?.blocks ?? 0 }} · 報表 {{ overview.database.counts?.reports ?? 0 }}</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-head"><span>漏洞情報總數</span><span class="delta delta-amber">NODE + PHP</span></div>
+                <strong class="kpi-val">{{ intelData?.stats?.total ?? overview.database.counts?.intel ?? 0 }}</strong>
+                <div class="kpi-sub">Node.js {{ intelData?.stats?.nodejs ?? 0 }} · PHP {{ intelData?.stats?.php ?? 0 }}</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-head"><span>即時防禦正則命中</span><span class="delta delta-green">AI + L1</span></div>
+                <strong class="kpi-val">{{ intelData?.stats?.totalHits ?? 0 }}</strong>
+                <div class="kpi-sub">啟用中即時規則 {{ intelData?.stats?.activePatternCount ?? 0 }} 條</div>
+              </div>
+            </div>
+
+            <!-- Add Custom CVE Form -->
+            <div v-if="showAddIntelForm" class="inspect-card" style="margin-top: 14px;">
+              <div class="kicker-ember">ADD CUSTOM CVE / DEFENSE SIGNATURE</div>
+              <div class="form-grid" style="margin-top: 8px;">
+                <label class="field"><span>漏洞編號 CVE ID</span><input v-model="intelForm.cveId" placeholder="CVE-2025-XXXXX" class="input" /></label>
+                <label class="field">
+                  <span>生態系 Ecosystem</span>
+                  <select v-model="intelForm.ecosystem" class="input">
+                    <option value="NODEJS">NODEJS</option>
+                    <option value="PHP">PHP</option>
+                    <option value="NGINX">NGINX</option>
+                    <option value="AI_DIFY">AI_DIFY</option>
+                    <option value="OTHER">OTHER</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>風險等級 Severity</span>
+                  <select v-model="intelForm.severity" class="input">
+                    <option value="CRITICAL">CRITICAL（命中即自動暫封）</option>
+                    <option value="HIGH">HIGH（送 AI + 0 號簽核）</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="LOW">LOW</option>
+                  </select>
+                </label>
+                <label class="field"><span>影響版本</span><input v-model="intelForm.affectedVersions" placeholder="PHP < 8.3.8 / Node < 22.13" class="input" /></label>
+                <label class="field span2"><span>漏洞標題</span><input v-model="intelForm.title" placeholder="例如：PHP-CGI 參數注入遠端執行" class="input" /></label>
+                <label class="field span2"><span>即時偵測正則（選填，留空僅供 AI 知識庫分析）</span><input v-model="intelForm.detectionPattern" placeholder="(eval-stdin\.php|allow_url_include)" class="input mono" /></label>
+                <label class="field span2"><span>漏洞說明（中文）</span><input v-model="intelForm.descriptionZh" placeholder="簡述漏洞成因與攻擊方式" class="input" /></label>
+                <label class="field span2"><span>修補與防禦建議</span><input v-model="intelForm.remediationZh" placeholder="升級版本或 Nginx 攔截規則" class="input" /></label>
+              </div>
+              <div class="row-actions" style="margin-top: 10px;">
+                <button class="btn-ember nowrap-btn" :disabled="intelBusy" @click="createIntelRecord">儲存至資料庫並啟用</button>
+                <button class="btn-outline nowrap-btn" @click="showAddIntelForm = false">取消</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>已保存漏洞情報清單</h2>
+              <div class="seg-group">
+                <button class="seg-btn" :class="{ active: intelEcosystem === 'ALL' }" @click="intelEcosystem = 'ALL'">全部</button>
+                <button class="seg-btn" :class="{ active: intelEcosystem === 'NODEJS' }" @click="intelEcosystem = 'NODEJS'">Node.js</button>
+                <button class="seg-btn" :class="{ active: intelEcosystem === 'PHP' }" @click="intelEcosystem = 'PHP'">PHP</button>
+                <button class="seg-btn" :class="{ active: intelEcosystem === 'NGINX' }" @click="intelEcosystem = 'NGINX'">Nginx</button>
+              </div>
+            </div>
+
+            <p v-if="!intelData?.items?.length" class="muted small">
+              目前尚未載入漏洞情報。請點擊上方「⚡ 載入精選 Node.js/PHP 實戰規則」或「🌐 從官方 NVD 同步最新 CVE」。
+            </p>
+            <div v-else class="list-rows">
+              <div v-for="cve in intelData.items" :key="cve.cveId" class="list-row">
+                <div class="row-main">
+                  <div class="row-badges">
+                    <strong class="mono ip-bright">{{ cve.cveId }}</strong>
+                    <span class="chip-dark mono">{{ cve.ecosystem }}</span>
+                    <span class="mini-tag" :class="cve.severity === 'CRITICAL' ? 'tag-red' : cve.severity === 'HIGH' ? 'tag-amber' : 'tag-green'">
+                      {{ cve.severity }}<template v-if="cve.cvssScore"> · CVSS {{ cve.cvssScore }}</template>
+                    </span>
+                    <span v-if="cve.detectionPattern" class="mini-tag tag-green">即時防禦正則</span>
+                    <span v-if="cve.hitCount" class="mini-tag tag-red">命中 {{ cve.hitCount }} 次</span>
+                  </div>
+                  <div class="small" style="color: #e6e8f0; margin-top: 3px;"><strong>{{ cve.title }}</strong></div>
+                  <div class="small muted">{{ cve.descriptionZh }}</div>
+                  <div v-if="cve.detectionPattern" class="small muted">
+                    偵測特徵：<code class="mono">{{ cve.detectionPattern }}</code>
+                  </div>
+                  <div v-if="cve.remediationZh" class="small muted">
+                    修補建議：{{ cve.remediationZh }}
+                  </div>
+                </div>
+                <div class="row-actions">
+                  <button
+                    class="ghost-sm nowrap-btn"
+                    :class="{ 'is-on': cve.enabled }"
+                    :disabled="intelBusy"
+                    @click="toggleIntelRule(cve.cveId, !cve.enabled)"
+                  >
+                    {{ cve.enabled ? '即時防禦：開' : '即時防禦：關' }}
+                  </button>
+                  <button class="btn-outline nowrap-btn" :disabled="intelBusy" @click="removeIntelRule(cve.cveId)">
+                    刪除
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </template>
+
+        <!-- ================= VIEW 5: DAILY DUAL REPORTS (.MD PREVIEW) ================= -->
         <template v-else-if="activeView === 'reports'">
           <section class="panel">
             <div class="panel-head">

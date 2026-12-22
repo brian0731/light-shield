@@ -1,5 +1,6 @@
 import { createError, getRouterParam } from 'h3'
-import { getShieldStore } from '../../utils/getStore'
+import { getGeoCache, getShieldStore } from '../../utils/getStore'
+import { persistApprovalToDb, persistAuditToDb, persistBlockToDb } from '../../utils/prismaDb'
 import { getShieldConfig } from '../../utils/runtimeConfig'
 import { parseAllowlist } from '../../utils/shieldCore.mjs'
 
@@ -16,6 +17,7 @@ export default defineEventHandler(async (event) => {
   const config = getShieldConfig(event)
   const allowlist = parseAllowlist(config.adminAllowlistIps)
   const store = getShieldStore()
+  const geoCache = getGeoCache()
 
   const resolution = decision === 'APPROVE' ? 'APPROVED' : 'DISMISSED'
   const item = store.resolveApproval(id, resolution, note)
@@ -24,9 +26,10 @@ export default defineEventHandler(async (event) => {
   }
 
   let blockInfo = null
+  let auditEntry = null
   if (decision === 'APPROVE') {
     if (allowlist.includes(item.ip)) {
-      store.appendAudit({
+      auditEntry = store.appendAudit({
         decision: 'ASK',
         risk: item.severity,
         ruleId: 'node0_allowlist_guard',
@@ -52,7 +55,7 @@ export default defineEventHandler(async (event) => {
         { isTest: Boolean(item.isTest), permanent: isPermanent }
       )
       store.syncNginxBlocklist({ allowlist })
-      store.appendAudit({
+      auditEntry = store.appendAudit({
         decision: 'DENY',
         risk: item.severity,
         ruleId: 'node0_approved_block',
@@ -66,7 +69,7 @@ export default defineEventHandler(async (event) => {
       })
     }
   } else {
-    store.appendAudit({
+    auditEntry = store.appendAudit({
       decision: 'ALLOW',
       risk: item.severity,
       ruleId: 'node0_dismissed_fp',
@@ -77,6 +80,13 @@ export default defineEventHandler(async (event) => {
       note
     })
   }
+
+  const cachedGeo = geoCache.getCached(item.ip)
+  await Promise.all([
+    persistApprovalToDb(item),
+    blockInfo ? persistBlockToDb(blockInfo, cachedGeo?.label || '') : Promise.resolve(),
+    auditEntry ? persistAuditToDb(auditEntry) : Promise.resolve()
+  ]).catch(() => {})
 
   return { item, blockInfo }
 })

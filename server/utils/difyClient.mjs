@@ -21,14 +21,29 @@ export async function analyzeWithDify(evaluation, config = {}) {
   }
 
   const ruleSummary = evaluation.matchedRules.map((r) => `${r.id}(${r.severity})`).join(', ') || 'rate_anomaly'
+  const cveContextLines = Array.isArray(config.activeCveContext) && config.activeCveContext.length > 0
+    ? [
+        `資料庫已啟用漏洞情報比對（Node.js/PHP/Web）：${config.activeCveContext
+          .slice(0, 6)
+          .map((c) => `${c.cveId}[${c.ecosystem}/${c.severity}]`)
+          .join(', ')}`
+      ]
+    : []
+  const matchedCveLine =
+    Array.isArray(evaluation.matchedCves) && evaluation.matchedCves.length > 0
+      ? [`命中資料庫 CVE 特徵: ${evaluation.matchedCves.map((c) => `${c.cveId}(${c.ecosystem})`).join(', ')}`]
+      : []
+
   const queryText = [
-    '請以《光之協定》清明、客觀原則分析以下伺服器可疑事件，並回傳簡潔中文研判與建議處置（不誇大、不臆測）：',
+    '請以《光之協定》清明、客觀原則分析以下伺服器可疑事件，結合已知 Node.js/PHP 漏洞情報回傳簡潔中文研判與建議處置（不誇大、不臆測）：',
     `來源 IP: ${evaluation.ip}`,
     `來源類型: ${evaluation.source}`,
     `請求: ${evaluation.method} ${evaluation.path}`,
     `User-Agent: ${evaluation.userAgent || '(empty)'}`,
     `載荷摘要: ${evaluation.payload || '(empty)'}`,
     `第 1 層命中規則: ${ruleSummary}`,
+    ...matchedCveLine,
+    ...cveContextLines,
     `60 秒請求頻率: ${evaluation.rateCount}`
   ].join('\n')
 

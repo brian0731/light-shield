@@ -5,6 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { ShieldStore } from '../server/utils/auditStore.mjs'
+import { CURATED_VULN_INTEL, compileSafePattern, matchDynamicCveRules } from '../server/utils/cveCatalog.mjs'
 import { GeoCache, isNonPublicOrTestIp } from '../server/utils/geoLookup.mjs'
 import { analyzeWithDify } from '../server/utils/difyClient.mjs'
 import { generateDualDailyReports } from '../server/utils/reportBuilder.mjs'
@@ -415,4 +416,42 @@ test('buildTimelineBuckets slices events accurately across 10m, 30m, 1h, 6h, and
   assert.equal(sumTotal(b6h), 3)
   assert.equal(b24h.length, 24)
   assert.equal(sumTotal(b24h), 4)
+})
+
+test('Dynamic Node.js & PHP CVE intel rules detect real exploit payloads and block unsafe ReDoS regexes', () => {
+  // ReDoS nested quantifier must be rejected safely
+  assert.equal(compileSafePattern('(a+)+$'), null)
+  assert.ok(compileSafePattern('(eval-stdin\\.php|allow_url_include)'))
+
+  // PHP-CGI CVE-2024-4577 payload triggers CRITICAL AUTO_TEMP_BLOCK
+  const phpCgi = evaluateLayer1(
+    {
+      ip: '203.0.113.200',
+      method: 'POST',
+      path: '/index.php?%ADd+allow_url_include%3d1',
+      payload: '<?php system("id"); ?>'
+    },
+    { dynamicIntel: CURATED_VULN_INTEL, skipRateCheck: true }
+  )
+  assert.equal(phpCgi.decision, 'DENY')
+  assert.equal(phpCgi.hybridAction, 'AUTO_TEMP_BLOCK')
+  assert.ok(phpCgi.matchedCves.some((c) => c.cveId === 'CVE-2024-4577'))
+
+  // Node.js Next.js x-middleware-subrequest CVE-2025-29927 payload triggers CRITICAL AUTO_TEMP_BLOCK
+  const nodeMiddleware = evaluateLayer1(
+    {
+      ip: '203.0.113.201',
+      method: 'GET',
+      path: '/admin',
+      payload: 'x-middleware-subrequest: middleware:middleware'
+    },
+    { dynamicIntel: CURATED_VULN_INTEL, skipRateCheck: true }
+  )
+  assert.equal(nodeMiddleware.decision, 'DENY')
+  assert.equal(nodeMiddleware.hybridAction, 'AUTO_TEMP_BLOCK')
+  assert.ok(nodeMiddleware.matchedCves.some((c) => c.cveId === 'CVE-2025-29927'))
+
+  // Disabled rules must not trigger
+  const disabledIntel = CURATED_VULN_INTEL.map((c) => ({ ...c, enabled: false }))
+  assert.equal(matchDynamicCveRules('GET /vendor/phpunit/eval-stdin.php', disabledIntel).length, 0)
 })

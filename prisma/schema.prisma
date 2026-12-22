@@ -1,0 +1,153 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+/// Real-time & historical security events for AI trend analytics and forensics
+model SecurityEvent {
+  id                  Int      @id @default(autoincrement())
+  eventId             String   @unique @db.VarChar(64)
+  timestamp           DateTime @default(now())
+  ip                  String   @db.VarChar(64)
+  method              String   @db.VarChar(16)
+  path                String   @db.VarChar(512)
+  userAgent           String   @default("") @db.VarChar(512)
+  payload             String   @default("") @db.Text
+  source              String   @default("http") @db.VarChar(64)
+  isTest              Boolean  @default(false)
+  severity            String   @db.VarChar(16)
+  decision            String   @db.VarChar(16)
+  hybridAction        String   @db.VarChar(32)
+  category            String   @default("一般流量") @db.VarChar(128)
+  matchedRuleIds      String   @default("") @db.VarChar(255)
+  matchedCveIds       String   @default("") @db.VarChar(255)
+  reasonZh            String   @default("") @db.Text
+  geoCountry          String   @default("") @db.VarChar(64)
+  geoCity             String   @default("") @db.VarChar(64)
+  geoLat              Float?
+  geoLon              Float?
+  geoIsp              String   @default("") @db.VarChar(128)
+  aiProvider          String   @default("") @db.VarChar(64)
+  aiConnected         Boolean  @default(false)
+  aiSummaryZh         String   @default("") @db.Text
+  aiRecommendedAction String   @default("") @db.VarChar(64)
+  remediationZh       String   @default("") @db.Text
+  triTransparentJson  String   @default("") @db.Text
+  createdAt           DateTime @default(now())
+
+  @@index([timestamp])
+  @@index([ip, timestamp])
+  @@index([isTest, severity])
+  @@index([category])
+}
+
+/// Lifecycle log of temporary, manual, and permanent IP blocks synced to Nginx
+model IpBlockRecord {
+  id              Int       @id @default(autoincrement())
+  ip              String    @db.VarChar(64)
+  reasonZh        String    @default("") @db.Text
+  actor           String    @default("shield-auto") @db.VarChar(64)
+  isTest          Boolean   @default(false)
+  permanent       Boolean   @default(false)
+  durationMinutes Int?
+  status          String    @default("ACTIVE") @db.VarChar(24)
+  blockedAt       DateTime  @default(now())
+  expiresAt       DateTime?
+  endedAt         DateTime?
+  endReason       String?   @db.VarChar(32)
+  endedBy         String?   @db.VarChar(64)
+  geoLabel        String    @default("") @db.VarChar(128)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([ip, status])
+  @@index([status, expiresAt])
+  @@index([blockedAt])
+}
+
+/// Human-sovereignty (Node 0) approval decisions
+model Node0Approval {
+  id          Int       @id @default(autoincrement())
+  approvalId  String    @unique @db.VarChar(64)
+  eventId     String    @db.VarChar(64)
+  ip          String    @db.VarChar(64)
+  method      String    @db.VarChar(16)
+  path        String    @db.VarChar(512)
+  severity    String    @db.VarChar(16)
+  status      String    @default("PENDING") @db.VarChar(24)
+  isTest      Boolean   @default(false)
+  reasonZh    String    @default("") @db.Text
+  aiSummaryZh String    @default("") @db.Text
+  node0Note   String    @default("") @db.Text
+  createdAt   DateTime  @default(now())
+  resolvedAt  DateTime?
+
+  @@index([status, createdAt])
+  @@index([ip])
+}
+
+/// Mirror of SHA-256 tamper-evident audit hash chain
+model AuditLogEntry {
+  id            Int      @id @default(autoincrement())
+  timestamp     DateTime @default(now())
+  prevHash      String   @db.VarChar(64)
+  entryHash     String   @unique @db.VarChar(64)
+  decision      String   @db.VarChar(16)
+  risk          String   @db.VarChar(16)
+  ruleId        String   @db.VarChar(64)
+  tool          String   @db.VarChar(64)
+  action        String   @db.VarChar(512)
+  outcome       String   @db.VarChar(64)
+  node0Approved Boolean?
+  note          String   @default("") @db.Text
+
+  @@index([timestamp])
+  @@index([ruleId])
+}
+
+/// Archived Daily Dual Reports (Defense + Light Protocol) keyed by YYYY-MM-DD
+model DailyReportRecord {
+  id                    Int      @id @default(autoincrement())
+  reportDate            String   @unique @db.VarChar(16)
+  difyConnected         Boolean  @default(false)
+  totalChecked          Int      @default(0)
+  prodEventsCount       Int      @default(0)
+  testEventsCount       Int      @default(0)
+  autoBlocked           Int      @default(0)
+  activeBlocks          Int      @default(0)
+  defenseMarkdown       String   @db.LongText
+  lightProtocolMarkdown String   @db.LongText
+  summaryJson           String   @db.LongText
+  generatedAt           DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+/// Vulnerability Intelligence DB (Node.js / PHP / Nginx / Web / AI CVEs + Live Defense Signatures)
+model VulnerabilityIntel {
+  id               Int       @id @default(autoincrement())
+  cveId            String    @unique @db.VarChar(64)
+  ecosystem        String    @db.VarChar(32)
+  title            String    @db.VarChar(255)
+  severity         String    @default("HIGH") @db.VarChar(16)
+  cvssScore        Float?
+  affectedVersions String    @default("") @db.VarChar(255)
+  descriptionZh    String    @default("") @db.Text
+  detectionPattern String    @default("") @db.VarChar(512)
+  remediationZh    String    @default("") @db.Text
+  aiDefenseNoteZh  String    @default("") @db.Text
+  sourceUrl        String    @default("") @db.VarChar(512)
+  publishedAt      DateTime?
+  enabled          Boolean   @default(true)
+  hitCount         Int       @default(0)
+  lastHitAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([ecosystem, enabled])
+  @@index([severity])
+  @@index([publishedAt])
+}

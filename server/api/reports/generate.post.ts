@@ -1,5 +1,6 @@
 import { createError, getRequestHeader } from 'h3'
 import { getShieldStore } from '../../utils/getStore'
+import { persistAuditToDb, persistDailyReportToDb } from '../../utils/prismaDb'
 import { getShieldConfig } from '../../utils/runtimeConfig'
 import { generateDualDailyReports } from '../../utils/reportBuilder.mjs'
 
@@ -19,7 +20,7 @@ export default defineEventHandler(async (event) => {
     difyConfigured: Boolean(config.difyApiUrl && config.difyApiKey)
   })
 
-  store.appendAudit({
+  const auditEntry = store.appendAudit({
     decision: 'ALLOW',
     risk: 'LOW',
     ruleId: 'daily_dual_report',
@@ -29,6 +30,11 @@ export default defineEventHandler(async (event) => {
     node0Approved: true,
     note: '已產出每日防護報告與光之協定報告'
   })
+
+  await Promise.all([
+    persistDailyReportToDb(result),
+    persistAuditToDb(auditEntry)
+  ]).catch(() => {})
 
   return result
 })

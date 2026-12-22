@@ -1,4 +1,5 @@
 import { getGeoCache, getShieldStore } from '../utils/getStore'
+import { getDatabaseStatus } from '../utils/prismaDb'
 import { getShieldConfig } from '../utils/runtimeConfig'
 import { buildTimelineBuckets, parseAllowlist } from '../utils/shieldCore.mjs'
 
@@ -322,7 +323,10 @@ export default defineEventHandler(async (event) => {
     if (ev?.ip) candidateIps.push(String(ev.ip))
   }
 
-  const geoMap = await geoCache.lookupMany(candidateIps, { maxLiveLookups: 6, timeoutMs: 2000 })
+  const [geoMap, database] = await Promise.all([
+    geoCache.lookupMany(candidateIps, { maxLiveLookups: 6, timeoutMs: 2000 }),
+    getDatabaseStatus()
+  ])
 
   const difyConfigured = Boolean(config.difyApiUrl && config.difyApiKey)
   const hasExternalAdminAllowlist = allowlist.some((ip) => ip !== '127.0.0.1' && ip !== '::1')
@@ -355,6 +359,7 @@ export default defineEventHandler(async (event) => {
       configured: Boolean(config.googleMapsApiKey),
       apiKey: config.googleMapsApiKey || ''
     },
+    database,
     allowlist,
     clientIp: event.context.shieldClientIp || '',
     dashboardAllowlistOnly: config.dashboardAllowlistOnly,

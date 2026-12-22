@@ -1,7 +1,9 @@
 /**
- * Layer 1 Deterministic Shield Engine (Hybrid Mode + Admin Allowlist Safety)
+ * Layer 1 Deterministic Shield Engine (Hybrid Mode + Admin Allowlist Safety + Dynamic DB CVE Rules)
  * Separates hard signature filtering from AI analysis so floods never burn AI tokens.
  */
+
+import { matchDynamicCveRules } from './cveCatalog.mjs'
 
 export const SHIELD_RULES = [
   {
@@ -225,7 +227,11 @@ export function evaluateLayer1(event, options = {}) {
   const isAllowlisted = allowlist.includes(ip)
 
   const inspectText = `${method} ${path} ${userAgent} ${payload}`
-  const matchedRules = SHIELD_RULES.filter((rule) => rule.pattern.test(inspectText))
+  const builtinMatches = SHIELD_RULES.filter((rule) => rule.pattern.test(inspectText))
+  const dynamicCveMatches = Array.isArray(options.dynamicIntel)
+    ? matchDynamicCveRules(inspectText, options.dynamicIntel)
+    : []
+  const matchedRules = [...dynamicCveMatches, ...builtinMatches]
 
   const rate = options.skipRateCheck
     ? { count: 1, exceeded: false }
@@ -289,6 +295,12 @@ export function evaluateLayer1(event, options = {}) {
     isAllowlisted,
     rateCount: rate.count,
     rateExceeded: rate.exceeded,
+    matchedCves: dynamicCveMatches.map((c) => ({
+      cveId: c.cveId,
+      ecosystem: c.ecosystem,
+      severity: c.severity,
+      remediationZh: c.remediationZh
+    })),
     matchedRules: matchedRules.map((r) => ({
       id: r.id,
       category: r.category,

@@ -18,10 +18,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install dependencies and generate Prisma client
+        run: npm install
+
       - name: Run unit tests
         run: npm test
 
-      - name: Install dependencies and build Nuxt 4
-        run: |
-          npm install
-          npm run build
+      - name: Build Nuxt 4
+        run: npm run build

@@ -1,6 +1,7 @@
 import { createError } from 'h3'
 import { isValidNginxIp } from '../../utils/auditStore.mjs'
-import { getShieldStore } from '../../utils/getStore'
+import { getGeoCache, getShieldStore } from '../../utils/getStore'
+import { persistAuditToDb, persistBlockToDb } from '../../utils/prismaDb'
 import { getShieldConfig } from '../../utils/runtimeConfig'
 import { normalizeIp, parseAllowlist } from '../../utils/shieldCore.mjs'
 
@@ -39,13 +40,14 @@ export default defineEventHandler(async (event) => {
     (isPermanent ? '0 號節點手動永久封鎖（全站 Nginx 生效）' : '0 號節點手動封鎖（全站 Nginx 生效）')
 
   const store = getShieldStore()
+  const geoCache = getGeoCache()
   const blockInfo = store.addTempBlock(ip, reasonZh, requestedMinutes, 'node0-manual', {
     isTest: false,
     permanent: isPermanent
   })
   const nginxSync = store.syncNginxBlocklist({ allowlist })
 
-  store.appendAudit({
+  const auditEntry = store.appendAudit({
     decision: 'DENY',
     risk: 'HIGH',
     ruleId: 'node0_manual_block',
@@ -57,6 +59,12 @@ export default defineEventHandler(async (event) => {
     node0Approved: true,
     note: reasonZh
   })
+
+  const cachedGeo = geoCache.getCached(ip)
+  await Promise.all([
+    persistBlockToDb(blockInfo, cachedGeo?.label || ''),
+    persistAuditToDb(auditEntry)
+  ]).catch(() => {})
 
   return {
     ok: true,

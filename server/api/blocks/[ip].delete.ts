@@ -1,9 +1,10 @@
 import { createError, getRouterParam } from 'h3'
 import { getShieldStore } from '../../utils/getStore'
+import { persistAuditToDb, persistUnblockToDb } from '../../utils/prismaDb'
 import { getShieldConfig } from '../../utils/runtimeConfig'
 import { parseAllowlist } from '../../utils/shieldCore.mjs'
 
-export default defineEventHandler((event) => {
+export default defineEventHandler(async (event) => {
   const ip = decodeURIComponent(getRouterParam(event, 'ip') || '')
   if (!ip) {
     throw createError({ statusCode: 400, statusMessage: 'Missing IP parameter' })
@@ -14,7 +15,7 @@ export default defineEventHandler((event) => {
   const store = getShieldStore()
   const removed = store.removeTempBlock(ip)
   const nginxSync = store.syncNginxBlocklist({ allowlist })
-  store.appendAudit({
+  const auditEntry = store.appendAudit({
     decision: 'ALLOW',
     risk: 'LOW',
     ruleId: 'node0_manual_unblock',
@@ -24,6 +25,11 @@ export default defineEventHandler((event) => {
     node0Approved: true,
     note: '一步安，步步安：0 號節點手動回滾解封'
   })
+
+  await Promise.all([
+    persistUnblockToDb(ip, 'node0-human'),
+    persistAuditToDb(auditEntry)
+  ]).catch(() => {})
 
   return { ip, removed, nginxSync }
 })

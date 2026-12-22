@@ -1,0 +1,507 @@
+/**
+ * Prisma MySQL Persistence & Vulnerability Intelligence Layer
+ * - Activates automatically when DATABASE_URL is configured in .env / process.env.
+ * - Falls back gracefully to local JSON (`data/vuln-intel.json` + `ShieldStore`) when DB is unset or unreachable,
+ *   so Light Shield NEVER crashes or loses protection during maintenance.
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { CURATED_VULN_INTEL } from './cveCatalog.mjs'
+import { getShieldConfig } from './runtimeConfig'
+
+let prismaClientPromise: Promise<any | null> | null = null
+let cachedDbUrl = ''
+let lastDbError = ''
+let lastDbConnected = false
+
+const LOCAL_INTEL_FILE = path.resolve(process.cwd(), 'data', 'vuln-intel.json')
+
+function readLocalIntel(): any[] {
+  try {
+    if (fs.existsSync(LOCAL_INTEL_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_INTEL_FILE, 'utf8'))
+      if (Array.isArray(parsed)) return parsed
+    }
+  } catch {
+    // ignore corrupt fallback file
+  }
+  return []
+}
+
+function writeLocalIntel(items: any[]) {
+  try {
+    fs.mkdirSync(path.dirname(LOCAL_INTEL_FILE), { recursive: true })
+    fs.writeFileSync(LOCAL_INTEL_FILE, JSON.stringify(items, null, 2), 'utf8')
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function getPrismaClient(): Promise<any | null> {
+  const cfg = getShieldConfig()
+  const dbUrl = cfg.databaseUrl || ''
+  if (!dbUrl) {
+    lastDbConnected = false
+    lastDbError = ''
+    return null
+  }
+
+  if (prismaClientPromise && cachedDbUrl === dbUrl) {
+    return prismaClientPromise
+  }
+
+  cachedDbUrl = dbUrl
+  prismaClientPromise = (async () => {
+    try {
+      const mod: any = await import('@prisma/client')
+      const PrismaClientCtor = mod.PrismaClient || mod.default?.PrismaClient
+      if (!PrismaClientCtor) {
+        throw new Error('PrismaClient export not found; run `npx prisma generate`.')
+      }
+      const client = new PrismaClientCtor({
+        datasources: { db: { url: dbUrl } }
+      })
+      await client.$connect()
+      lastDbConnected = true
+      lastDbError = ''
+      return client
+    } catch (err: any) {
+      lastDbConnected = false
+      lastDbError = err?.message || 'MySQL Prisma 連線失敗'
+      prismaClientPromise = null
+      return null
+    }
+  })()
+
+  return prismaClientPromise
+}
+
+export async function getDatabaseStatus() {
+  const cfg = getShieldConfig()
+  const configured = Boolean(cfg.databaseUrl)
+  if (!configured) {
+    return {
+      configured: false,
+      connected: false,
+      provider: 'local-json-fallback',
+      error: '',
+      counts: {
+        events: 0,
+        blocks: 0,
+        intel: readLocalIntel().length,
+        reports: 0
+      }
+    }
+  }
+
+  const prisma = await getPrismaClient()
+  if (!prisma) {
+    return {
+      configured: true,
+      connected: false,
+      provider: 'mysql-prisma-fallback',
+      error: lastDbError,
+      counts: {
+        events: 0,
+        blocks: 0,
+        intel: readLocalIntel().length,
+        reports: 0
+      }
+    }
+  }
+
+  try {
+    const [events, blocks, intel, reports] = await Promise.all([
+      prisma.securityEvent.count(),
+      prisma.ipBlockRecord.count(),
+      prisma.vulnerabilityIntel.count(),
+      prisma.dailyReportRecord.count()
+    ])
+    lastDbConnected = true
+    lastDbError = ''
+    return {
+      configured: true,
+      connected: true,
+      provider: 'mysql-prisma',
+      error: '',
+      counts: { events, blocks, intel, reports }
+    }
+  } catch (err: any) {
+    lastDbConnected = false
+    lastDbError = err?.message || '資料表尚未建立（請執行 npx prisma db push）'
+    return {
+      configured: true,
+      connected: false,
+      provider: 'mysql-prisma-fallback',
+      error: lastDbError,
+      counts: {
+        events: 0,
+        blocks: 0,
+        intel: readLocalIntel().length,
+        reports: 0
+      }
+    }
+  }
+}
+
+export async function listVulnerabilityIntel(ecosystem?: string) {
+  const ecoFilter = ecosystem && ecosystem !== 'ALL' ? String(ecosystem).toUpperCase() : ''
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      const rows = await prisma.vulnerabilityIntel.findMany({
+        where: ecoFilter ? { ecosystem: ecoFilter } : undefined,
+        orderBy: [{ enabled: 'desc' }, { hitCount: 'desc' }, { updatedAt: 'desc' }],
+        take: 200
+      })
+      return rows
+    } catch (err: any) {
+      lastDbError = err?.message || lastDbError
+    }
+  }
+  const local = readLocalIntel()
+  return ecoFilter ? local.filter((i) => String(i.ecosystem).toUpperCase() === ecoFilter) : local
+}
+
+export async function upsertVulnerabilityIntel(item: any) {
+  const clean = {
+    cveId: String(item.cveId || '').trim().slice(0, 64),
+    ecosystem: String(item.ecosystem || 'OTHER').trim().toUpperCase().slice(0, 32),
+    title: String(item.title || item.cveId || 'Untitled CVE').trim().slice(0, 255),
+    severity: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(String(item.severity || '').toUpperCase())
+      ? String(item.severity).toUpperCase()
+      : 'HIGH',
+    cvssScore: item.cvssScore !== undefined && item.cvssScore !== null && item.cvssScore !== ''
+      ? Number(item.cvssScore)
+      : null,
+    affectedVersions: String(item.affectedVersions || '').slice(0, 255),
+    descriptionZh: String(item.descriptionZh || ''),
+    detectionPattern: String(item.detectionPattern || '').slice(0, 512),
+    remediationZh: String(item.remediationZh || ''),
+    aiDefenseNoteZh: String(item.aiDefenseNoteZh || ''),
+    sourceUrl: String(item.sourceUrl || '').slice(0, 512),
+    publishedAt: item.publishedAt ? new Date(item.publishedAt) : null,
+    enabled: item.enabled !== undefined ? Boolean(item.enabled) : true
+  }
+
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      const saved = await prisma.vulnerabilityIntel.upsert({
+        where: { cveId: clean.cveId },
+        update: {
+          ecosystem: clean.ecosystem,
+          title: clean.title,
+          severity: clean.severity,
+          cvssScore: clean.cvssScore,
+          affectedVersions: clean.affectedVersions,
+          descriptionZh: clean.descriptionZh,
+          ...(clean.detectionPattern ? { detectionPattern: clean.detectionPattern } : {}),
+          remediationZh: clean.remediationZh,
+          aiDefenseNoteZh: clean.aiDefenseNoteZh,
+          sourceUrl: clean.sourceUrl,
+          publishedAt: clean.publishedAt,
+          enabled: clean.enabled
+        },
+        create: clean
+      })
+      return { storage: 'mysql-prisma', item: saved }
+    } catch (err: any) {
+      lastDbError = err?.message || lastDbError
+    }
+  }
+
+  // Local JSON fallback
+  const local = readLocalIntel()
+  const idx = local.findIndex((x) => x.cveId === clean.cveId)
+  const rec = {
+    id: idx >= 0 ? local[idx].id : Date.now() + Math.floor(Math.random() * 1000),
+    ...clean,
+    publishedAt: clean.publishedAt ? clean.publishedAt.toISOString() : null,
+    hitCount: idx >= 0 ? local[idx].hitCount || 0 : 0,
+    lastHitAt: idx >= 0 ? local[idx].lastHitAt || null : null,
+    updatedAt: new Date().toISOString()
+  }
+  if (idx >= 0) local[idx] = rec
+  else local.unshift(rec)
+  writeLocalIntel(local)
+  return { storage: 'local-json-fallback', item: rec }
+}
+
+export async function toggleVulnerabilityIntel(cveId: string, enabled: boolean) {
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      return await prisma.vulnerabilityIntel.update({
+        where: { cveId },
+        data: { enabled: Boolean(enabled) }
+      })
+    } catch {
+      // fall through
+    }
+  }
+  const local = readLocalIntel()
+  const target = local.find((x) => x.cveId === cveId)
+  if (!target) return null
+  target.enabled = Boolean(enabled)
+  target.updatedAt = new Date().toISOString()
+  writeLocalIntel(local)
+  return target
+}
+
+export async function deleteVulnerabilityIntel(cveId: string) {
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      await prisma.vulnerabilityIntel.delete({ where: { cveId } })
+      return true
+    } catch {
+      // fall through
+    }
+  }
+  const local = readLocalIntel()
+  const next = local.filter((x) => x.cveId !== cveId)
+  if (next.length === local.length) return false
+  writeLocalIntel(next)
+  return true
+}
+
+export async function seedCuratedVulnerabilityIntel() {
+  let savedCount = 0
+  let storage = 'local-json-fallback'
+  for (const item of CURATED_VULN_INTEL) {
+    const res = await upsertVulnerabilityIntel(item)
+    storage = res.storage
+    savedCount++
+  }
+  return { savedCount, storage }
+}
+
+export async function recordCveHits(cveIds: string[]) {
+  if (!cveIds.length) return
+  const now = new Date()
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      await Promise.all(
+        cveIds.map((cveId) =>
+          prisma.vulnerabilityIntel
+            .update({
+              where: { cveId },
+              data: { hitCount: { increment: 1 }, lastHitAt: now }
+            })
+            .catch(() => {})
+        )
+      )
+      return
+    } catch {
+      // fallback
+    }
+  }
+  const local = readLocalIntel()
+  let changed = false
+  for (const item of local) {
+    if (cveIds.includes(item.cveId)) {
+      item.hitCount = (item.hitCount || 0) + 1
+      item.lastHitAt = now.toISOString()
+      changed = true
+    }
+  }
+  if (changed) writeLocalIntel(local)
+}
+
+export async function persistSecurityEventToDb(record: any, geo?: any) {
+  const prisma = await getPrismaClient()
+  if (!prisma) return false
+  try {
+    const matchedRuleIds = (record.matchedRules || []).map((r: any) => r.id).join(',').slice(0, 255)
+    const matchedCveIds = (record.matchedCves || []).map((c: any) => c.cveId).join(',').slice(0, 255)
+    const category =
+      record.matchedCves?.[0]?.category ||
+      record.matchedRules?.[0]?.category ||
+      record.aiAnalysis?.attackType ||
+      '一般流量'
+
+    await prisma.securityEvent.upsert({
+      where: { eventId: String(record.id) },
+      update: {},
+      create: {
+        eventId: String(record.id),
+        timestamp: record.timestamp ? new Date(record.timestamp) : new Date(),
+        ip: String(record.ip || '0.0.0.0').slice(0, 64),
+        method: String(record.method || 'GET').slice(0, 16),
+        path: String(record.path || '/').slice(0, 512),
+        userAgent: String(record.userAgent || '').slice(0, 512),
+        payload: String(record.payload || ''),
+        source: String(record.source || 'http').slice(0, 64),
+        isTest: Boolean(record.isTest),
+        severity: String(record.severity || 'LOW').slice(0, 16),
+        decision: String(record.decision || 'ALLOW').slice(0, 16),
+        hybridAction: String(record.hybridAction || 'ALLOW').slice(0, 32),
+        category: String(category).slice(0, 128),
+        matchedRuleIds,
+        matchedCveIds,
+        reasonZh: String(record.reasonZh || ''),
+        geoCountry: String(geo?.country || '').slice(0, 64),
+        geoCity: String(geo?.city || '').slice(0, 64),
+        geoLat: typeof geo?.lat === 'number' ? geo.lat : null,
+        geoLon: typeof geo?.lon === 'number' ? geo.lon : null,
+        geoIsp: String(geo?.isp || '').slice(0, 128),
+        aiProvider: String(record.aiAnalysis?.provider || '').slice(0, 64),
+        aiConnected: Boolean(record.aiAnalysis?.connected),
+        aiSummaryZh: String(record.aiAnalysis?.aiSummaryZh || ''),
+        aiRecommendedAction: String(record.aiAnalysis?.recommendedAction || '').slice(0, 64),
+        remediationZh: String(record.aiAnalysis?.remediationZh || ''),
+        triTransparentJson: JSON.stringify(record.triTransparent || {})
+      }
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function persistBlockToDb(blockInfo: any, geoLabel = '') {
+  const prisma = await getPrismaClient()
+  if (!prisma || !blockInfo?.ip) return false
+  try {
+    await prisma.ipBlockRecord.updateMany({
+      where: { ip: String(blockInfo.ip), status: 'ACTIVE' },
+      data: { status: 'SUPERSEDED', endedAt: new Date(), endReason: 'REPLACED' }
+    })
+    await prisma.ipBlockRecord.create({
+      data: {
+        ip: String(blockInfo.ip).slice(0, 64),
+        reasonZh: String(blockInfo.reasonZh || ''),
+        actor: String(blockInfo.actor || 'shield-auto').slice(0, 64),
+        isTest: Boolean(blockInfo.isTest),
+        permanent: Boolean(blockInfo.permanent),
+        durationMinutes: blockInfo.durationMinutes ?? null,
+        status: 'ACTIVE',
+        blockedAt: blockInfo.blockedAt ? new Date(blockInfo.blockedAt) : new Date(),
+        expiresAt: blockInfo.expiresAt ? new Date(blockInfo.expiresAt) : null,
+        geoLabel: String(geoLabel || '').slice(0, 128)
+      }
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function persistUnblockToDb(ip: string, endedBy = 'node0-human') {
+  const prisma = await getPrismaClient()
+  if (!prisma) return false
+  try {
+    await prisma.ipBlockRecord.updateMany({
+      where: { ip: String(ip), status: 'ACTIVE' },
+      data: {
+        status: 'UNBLOCKED',
+        endedAt: new Date(),
+        endReason: 'MANUAL_UNBLOCK',
+        endedBy: String(endedBy).slice(0, 64)
+      }
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function persistApprovalToDb(item: any) {
+  const prisma = await getPrismaClient()
+  if (!prisma || !item?.id) return false
+  try {
+    await prisma.node0Approval.upsert({
+      where: { approvalId: String(item.id) },
+      update: {
+        status: String(item.status || 'PENDING').slice(0, 24),
+        node0Note: String(item.node0Note || ''),
+        resolvedAt: item.resolvedAt ? new Date(item.resolvedAt) : null
+      },
+      create: {
+        approvalId: String(item.id),
+        eventId: String(item.eventId || ''),
+        ip: String(item.ip || '0.0.0.0').slice(0, 64),
+        method: String(item.method || 'GET').slice(0, 16),
+        path: String(item.path || '/').slice(0, 512),
+        severity: String(item.severity || 'MEDIUM').slice(0, 16),
+        status: String(item.status || 'PENDING').slice(0, 24),
+        isTest: Boolean(item.isTest),
+        reasonZh: String(item.reasonZh || ''),
+        aiSummaryZh: String(item.aiAnalysis?.aiSummaryZh || ''),
+        node0Note: String(item.node0Note || ''),
+        createdAt: item.createdAt ? new Date(item.createdAt) : new Date(),
+        resolvedAt: item.resolvedAt ? new Date(item.resolvedAt) : null
+      }
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function persistAuditToDb(entry: any) {
+  const prisma = await getPrismaClient()
+  if (!prisma || !entry?.entry_hash) return false
+  try {
+    await prisma.auditLogEntry.upsert({
+      where: { entryHash: String(entry.entry_hash) },
+      update: {},
+      create: {
+        timestamp: entry.timestamp ? new Date(entry.timestamp) : new Date(),
+        prevHash: String(entry.prev_hash || 'GENESIS').slice(0, 64),
+        entryHash: String(entry.entry_hash).slice(0, 64),
+        decision: String(entry.decision || 'ALLOW').slice(0, 16),
+        risk: String(entry.risk || 'LOW').slice(0, 16),
+        ruleId: String(entry.rule_id || 'unknown').slice(0, 64),
+        tool: String(entry.tool || 'light-shield').slice(0, 64),
+        action: String(entry.action || '').slice(0, 512),
+        outcome: String(entry.outcome || '').slice(0, 64),
+        node0Approved: typeof entry.node0_approved === 'boolean' ? entry.node0_approved : null,
+        note: String(entry.note || '')
+      }
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function persistDailyReportToDb(result: any) {
+  const prisma = await getPrismaClient()
+  if (!prisma || !result?.date) return false
+  try {
+    const s = result.summary?.stats || {}
+    await prisma.dailyReportRecord.upsert({
+      where: { reportDate: String(result.date).slice(0, 16) },
+      update: {
+        difyConnected: Boolean(result.summary?.difyConnected),
+        totalChecked: Number(s.totalChecked || 0),
+        prodEventsCount: Number(s.prodEventsCount || 0),
+        testEventsCount: Number(s.testEventsCount || 0),
+        autoBlocked: Number(s.autoBlocked || 0),
+        activeBlocks: Number(s.activeBlocks || 0),
+        defenseMarkdown: String(result.defenseMarkdown || ''),
+        lightProtocolMarkdown: String(result.lightProtocolMarkdown || ''),
+        summaryJson: JSON.stringify(result.summary || {})
+      },
+      create: {
+        reportDate: String(result.date).slice(0, 16),
+        difyConnected: Boolean(result.summary?.difyConnected),
+        totalChecked: Number(s.totalChecked || 0),
+        prodEventsCount: Number(s.prodEventsCount || 0),
+        testEventsCount: Number(s.testEventsCount || 0),
+        autoBlocked: Number(s.autoBlocked || 0),
+        activeBlocks: Number(s.activeBlocks || 0),
+        defenseMarkdown: String(result.defenseMarkdown || ''),
+        lightProtocolMarkdown: String(result.lightProtocolMarkdown || ''),
+        summaryJson: JSON.stringify(result.summary || {})
+      }
+    })
+    return true
+  } catch {
+    return false
+  }
+}

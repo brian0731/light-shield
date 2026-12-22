@@ -104,6 +104,10 @@ export function getShieldConfig(event?: H3Event) {
     googleMapsApiKey:
       getEnvValue('GOOGLE_MAPS_API_KEY', dotEnv) ||
       getEnvValue('NUXT_GOOGLE_MAPS_API_KEY', dotEnv) ||
-      String(rc.googleMapsApiKey || '')
+      String(rc.googleMapsApiKey || ''),
+    databaseUrl:
+      getEnvValue('DATABASE_URL', dotEnv) ||
+      getEnvValue('NUXT_DATABASE_URL', dotEnv) ||
+      String(rc.databaseUrl || '')
   }
 }

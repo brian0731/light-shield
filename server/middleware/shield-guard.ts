@@ -15,7 +15,8 @@ const DASHBOARD_SAFE_PREFIXES = [
   '/api/inspect',
   '/api/approvals',
   '/api/blocks',
-  '/api/reports'
+  '/api/reports',
+  '/api/intel'
 ]
 
 export default defineEventHandler((event) => {

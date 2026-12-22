@@ -1,15 +1,25 @@
 import crypto from 'node:crypto'
-import { getShieldStore } from '../utils/getStore'
+import { getGeoCache, getShieldStore } from '../utils/getStore'
 import { getShieldConfig } from '../utils/runtimeConfig'
 import { analyzeWithDify } from '../utils/difyClient.mjs'
+import {
+  listVulnerabilityIntel,
+  persistApprovalToDb,
+  persistAuditToDb,
+  persistBlockToDb,
+  persistSecurityEventToDb,
+  recordCveHits
+} from '../utils/prismaDb'
 import { evaluateLayer1, parseAllowlist } from '../utils/shieldCore.mjs'
 
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
   const config = getShieldConfig(event)
   const store = getShieldStore()
+  const geoCache = getGeoCache()
 
   const allowlist = parseAllowlist(config.adminAllowlistIps)
+  const activeIntel = (await listVulnerabilityIntel('ALL')).filter((i: any) => i.enabled)
   const evaluation = evaluateLayer1(
     {
       ip: body?.ip || '203.0.113.45',
@@ -20,15 +30,16 @@ export default defineEventHandler(async (event) => {
       source: body?.source || 'nginx-or-api',
       isTest: Boolean(body?.isTest)
     },
-    { allowlist }
+    { allowlist, dynamicIntel: activeIntel }
   )
 
-  // Layer 2: Only invoke Dify AI when Layer 1 flags anomaly/signature (saves tokens!)
+  // Layer 2: Only invoke Dify AI when Layer 1 or DB CVE rule flags anomaly (saves tokens!)
   const aiAnalysis = evaluation.needsAiAnalysis
     ? await analyzeWithDify(evaluation, {
         difyApiUrl: config.difyApiUrl,
         difyApiKey: config.difyApiKey,
-        difyMode: config.difyMode
+        difyMode: config.difyMode,
+        activeCveContext: activeIntel
       })
     : {
         provider: 'skipped-clean-traffic',
@@ -52,6 +63,7 @@ export default defineEventHandler(async (event) => {
 
   let blockInfo = null
   let approvalItem = null
+  let auditEntry = null
 
   const testPrefix = evaluation.isTest ? '[TEST] ' : ''
 
@@ -65,7 +77,7 @@ export default defineEventHandler(async (event) => {
       { isTest: evaluation.isTest }
     )
     store.syncNginxBlocklist({ allowlist })
-    store.appendAudit({
+    auditEntry = store.appendAudit({
       decision: 'DENY',
       risk: evaluation.severity,
       ruleId: evaluation.matchedRules[0]?.id || 'auto_block',
@@ -91,7 +103,7 @@ export default defineEventHandler(async (event) => {
       triTransparent: evaluation.triTransparent,
       aiAnalysis
     })
-    store.appendAudit({
+    auditEntry = store.appendAudit({
       decision: 'ASK',
       risk: evaluation.severity,
       ruleId: evaluation.matchedRules[0]?.id || 'rate_anomaly',
@@ -102,7 +114,7 @@ export default defineEventHandler(async (event) => {
       note: `${testPrefix}${aiAnalysis.provider}`
     })
   } else {
-    store.appendAudit({
+    auditEntry = store.appendAudit({
       decision: 'ALLOW',
       risk: 'LOW',
       ruleId: 'clean_traffic',
@@ -113,6 +125,17 @@ export default defineEventHandler(async (event) => {
       note: `${testPrefix}Layer-1 clean pass`
     })
   }
+
+  // Persist to MySQL via Prisma (non-fatal if DATABASE_URL is unset or temporarily offline)
+  const cachedGeo = geoCache.getCached(evaluation.ip)
+  const matchedCveIds = (evaluation.matchedCves || []).map((c: any) => c.cveId)
+  await Promise.all([
+    persistSecurityEventToDb(record, cachedGeo),
+    blockInfo ? persistBlockToDb(blockInfo, cachedGeo?.label || '') : Promise.resolve(),
+    approvalItem ? persistApprovalToDb(approvalItem) : Promise.resolve(),
+    auditEntry ? persistAuditToDb(auditEntry) : Promise.resolve(),
+    matchedCveIds.length > 0 ? recordCveHits(matchedCveIds) : Promise.resolve()
+  ]).catch(() => {})
 
   return {
     record,
