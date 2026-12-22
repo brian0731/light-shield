@@ -65,6 +65,11 @@ const reportBusy = ref(false)
 const intelBusy = ref(false)
 const intelData = ref<any>(null)
 const intelEcosystem = ref<'ALL' | 'NODEJS' | 'MYSQL' | 'PHP' | 'NGINX'>('ALL')
+const intelSeverity = ref<'ALL' | 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL')
+const intelSearch = ref('')
+const intelPage = ref(1)
+const intelPageSize = 100
+let intelSearchDebounce: ReturnType<typeof setTimeout> | null = null
 const showAddIntelForm = ref(false)
 const intelForm = reactive({
   cveId: '',
@@ -243,8 +248,31 @@ function switchView(v: NavView) {
 
 async function refreshIntel() {
   intelData.value = await $fetch('/api/intel', {
-    query: { ecosystem: intelEcosystem.value }
+    query: {
+      ecosystem: intelEcosystem.value,
+      severity: intelSeverity.value,
+      q: intelSearch.value.trim(),
+      page: intelPage.value,
+      pageSize: intelPageSize
+    }
   })
+  if (intelData.value?.pagination?.page) {
+    intelPage.value = intelData.value.pagination.page
+  }
+}
+
+function goIntelPage(p: number) {
+  const maxPage = intelData.value?.pagination?.totalPages || 1
+  const next = Math.min(Math.max(1, p), maxPage)
+  if (next === intelPage.value) return
+  intelPage.value = next
+  refreshIntel().catch(() => {})
+}
+
+function clearIntelSearch() {
+  intelSearch.value = ''
+  intelPage.value = 1
+  refreshIntel().catch(() => {})
 }
 
 async function syncIntel(mode: 'curated' | 'nvd') {
@@ -1088,10 +1116,20 @@ watch(autoRefresh, () => syncPolling())
 watch(pulseWindow, () => {
   hoveredBucketIdx.value = null
 })
-watch(intelEcosystem, () => {
+watch([intelEcosystem, intelSeverity], () => {
+  intelPage.value = 1
   if (activeView.value === 'intel') {
     refreshIntel().catch(() => {})
   }
+})
+watch(intelSearch, () => {
+  if (intelSearchDebounce) clearTimeout(intelSearchDebounce)
+  intelSearchDebounce = setTimeout(() => {
+    intelPage.value = 1
+    if (activeView.value === 'intel') {
+      refreshIntel().catch(() => {})
+    }
+  }, 280)
 })
 watch(
   [activeView, useGoogleMap, () => overview.value?.googleMaps?.apiKey],
@@ -2259,18 +2297,48 @@ onUnmounted(() => {
 
           <section class="panel">
             <div class="panel-head">
-              <h2>已保存漏洞情報清單</h2>
-              <div class="seg-group">
-                <button class="seg-btn" :class="{ active: intelEcosystem === 'ALL' }" @click="intelEcosystem = 'ALL'">全部</button>
-                <button class="seg-btn" :class="{ active: intelEcosystem === 'NODEJS' }" @click="intelEcosystem = 'NODEJS'">Node.js</button>
-                <button class="seg-btn" :class="{ active: intelEcosystem === 'MYSQL' }" @click="intelEcosystem = 'MYSQL'">MySQL</button>
-                <button class="seg-btn" :class="{ active: intelEcosystem === 'PHP' }" @click="intelEcosystem = 'PHP'">PHP</button>
-                <button class="seg-btn" :class="{ active: intelEcosystem === 'NGINX' }" @click="intelEcosystem = 'NGINX'">Nginx</button>
+              <div>
+                <h2>已保存漏洞情報清單</h2>
+                <p class="muted small" v-if="intelData?.pagination">
+                  共符合 <strong>{{ intelData.pagination.totalFiltered }}</strong> 筆（全部庫存 {{ intelData.stats?.total ?? 0 }} 筆） · 第 {{ intelData.pagination.page }} / {{ intelData.pagination.totalPages }} 頁（每頁 {{ intelData.pagination.pageSize }} 筆）
+                </p>
+              </div>
+              <div class="row-actions" style="align-items: center;">
+                <div class="seg-group">
+                  <button class="seg-btn" :class="{ active: intelEcosystem === 'ALL' }" @click="intelEcosystem = 'ALL'">全部</button>
+                  <button class="seg-btn" :class="{ active: intelEcosystem === 'NODEJS' }" @click="intelEcosystem = 'NODEJS'">Node.js</button>
+                  <button class="seg-btn" :class="{ active: intelEcosystem === 'MYSQL' }" @click="intelEcosystem = 'MYSQL'">MySQL</button>
+                  <button class="seg-btn" :class="{ active: intelEcosystem === 'PHP' }" @click="intelEcosystem = 'PHP'">PHP</button>
+                  <button class="seg-btn" :class="{ active: intelEcosystem === 'NGINX' }" @click="intelEcosystem = 'NGINX'">Nginx</button>
+                </div>
+                <select v-model="intelSeverity" class="input compact-select" aria-label="篩選風險等級">
+                  <option value="ALL">全部風險等級</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                  <option value="HIGH">HIGH</option>
+                  <option value="MEDIUM">MEDIUM</option>
+                  <option value="LOW">LOW</option>
+                </select>
               </div>
             </div>
 
+            <!-- Full-DB Search Bar (searches ALL stored CVEs in MySQL) -->
+            <div class="intel-search-bar">
+              <input
+                v-model="intelSearch"
+                class="input intel-search-input"
+                placeholder="🔍 搜尋全部漏洞（輸入 CVE 編號如 CVE-2025、關鍵字如 php / sql / rce / nginx / mysql / 版本...）"
+                @keyup.enter="intelPage = 1; refreshIntel()"
+              />
+              <button v-if="intelSearch" class="ghost-sm nowrap-btn" @click="clearIntelSearch">清除搜尋</button>
+              <button class="btn-outline nowrap-btn" @click="intelPage = 1; refreshIntel()">搜尋全部</button>
+            </div>
+
             <p v-if="!intelData?.items?.length" class="muted small">
-              目前尚未載入漏洞情報。請點擊上方「⚡ 載入精選 Node.js/PHP 實戰規則」或「🌐 從官方 NVD 同步最新 CVE」。
+              {{
+                intelSearch
+                  ? `在全部漏洞庫中找不到符合「${intelSearch}」的紀錄。`
+                  : '目前尚未載入漏洞情報。請點擊上方「⚡ 載入精選實戰防禦規則」或「🌐 同步近 1 年全量 CVE」。'
+              }}
             </p>
             <div v-else class="list-rows">
               <div v-for="cve in intelData.items" :key="cve.cveId" class="list-row">
@@ -2283,6 +2351,7 @@ onUnmounted(() => {
                     </span>
                     <span v-if="cve.detectionPattern" class="mini-tag tag-green">即時防禦正則</span>
                     <span v-if="cve.hitCount" class="mini-tag tag-red">命中 {{ cve.hitCount }} 次</span>
+                    <span v-if="cve.publishedAt" class="small muted mono">{{ String(cve.publishedAt).slice(0, 10) }}</span>
                   </div>
                   <div class="small" style="color: #e6e8f0; margin-top: 3px;"><strong>{{ cve.title }}</strong></div>
                   <div class="small muted">{{ cve.descriptionZh }}</div>
@@ -2306,6 +2375,44 @@ onUnmounted(() => {
                     刪除
                   </button>
                 </div>
+              </div>
+            </div>
+
+            <!-- 100-per-page Pagination Bar -->
+            <div v-if="intelData?.pagination && intelData.pagination.totalPages > 1" class="pager-bar">
+              <span class="small muted mono">
+                顯示第 {{ (intelData.pagination.page - 1) * intelData.pagination.pageSize + 1 }}–{{
+                  Math.min(intelData.pagination.page * intelData.pagination.pageSize, intelData.pagination.totalFiltered)
+                }} 筆，共 {{ intelData.pagination.totalFiltered }} 筆
+              </span>
+              <div class="row-actions">
+                <button class="ghost-sm nowrap-btn" :disabled="intelData.pagination.page <= 1" @click="goIntelPage(1)">
+                  « 首頁
+                </button>
+                <button
+                  class="ghost-sm nowrap-btn"
+                  :disabled="intelData.pagination.page <= 1"
+                  @click="goIntelPage(intelData.pagination.page - 1)"
+                >
+                  ‹ 上一頁
+                </button>
+                <span class="chip-dark mono">
+                  {{ intelData.pagination.page }} / {{ intelData.pagination.totalPages }}
+                </span>
+                <button
+                  class="ghost-sm nowrap-btn"
+                  :disabled="intelData.pagination.page >= intelData.pagination.totalPages"
+                  @click="goIntelPage(intelData.pagination.page + 1)"
+                >
+                  下一頁 ›
+                </button>
+                <button
+                  class="ghost-sm nowrap-btn"
+                  :disabled="intelData.pagination.page >= intelData.pagination.totalPages"
+                  @click="goIntelPage(intelData.pagination.totalPages)"
+                >
+                  末頁 »
+                </button>
               </div>
             </div>
           </section>
@@ -3370,6 +3477,26 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(240, 81, 44, 0.35);
+}
+.intel-search-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.intel-search-input {
+  flex: 1;
+  min-width: 0;
+}
+.pager-bar {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 .report-date-bar {
   display: flex;

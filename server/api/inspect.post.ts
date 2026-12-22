@@ -3,7 +3,7 @@ import { getGeoCache, getShieldStore } from '../utils/getStore'
 import { getShieldConfig } from '../utils/runtimeConfig'
 import { analyzeWithDify } from '../utils/difyClient.mjs'
 import {
-  listVulnerabilityIntel,
+  listActiveDefenseIntel,
   persistApprovalToDb,
   persistAuditToDb,
   persistBlockToDb,
@@ -19,7 +19,7 @@ export default defineEventHandler(async (event) => {
   const geoCache = getGeoCache()
 
   const allowlist = parseAllowlist(config.adminAllowlistIps)
-  const activeIntel = (await listVulnerabilityIntel('ALL')).filter((i: any) => i.enabled)
+  const activeIntel = await listActiveDefenseIntel()
   const evaluation = evaluateLayer1(
     {
       ip: body?.ip || '203.0.113.45',

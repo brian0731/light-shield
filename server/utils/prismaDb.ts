@@ -145,6 +145,22 @@ export async function getDatabaseStatus() {
   }
 }
 
+export async function listActiveDefenseIntel() {
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      return await prisma.vulnerabilityIntel.findMany({
+        where: { enabled: true },
+        orderBy: [{ detectionPattern: 'desc' }, { hitCount: 'desc' }, { publishedAt: 'desc' }],
+        take: 150
+      })
+    } catch (err: any) {
+      lastDbError = err?.message || lastDbError
+    }
+  }
+  return readLocalIntel().filter((i) => i.enabled)
+}
+
 export async function listVulnerabilityIntel(ecosystem?: string) {
   const ecoFilter = ecosystem && ecosystem !== 'ALL' ? String(ecosystem).toUpperCase() : ''
   const prisma = await getPrismaClient()
@@ -162,6 +178,151 @@ export async function listVulnerabilityIntel(ecosystem?: string) {
   }
   const local = readLocalIntel()
   return ecoFilter ? local.filter((i) => String(i.ecosystem).toUpperCase() === ecoFilter) : local
+}
+
+export async function queryVulnerabilityIntel({
+  ecosystem = 'ALL',
+  severity = 'ALL',
+  search = '',
+  page = 1,
+  pageSize = 100
+}: {
+  ecosystem?: string
+  severity?: string
+  search?: string
+  page?: number
+  pageSize?: number
+} = {}) {
+  const ecoFilter = ecosystem && ecosystem !== 'ALL' ? String(ecosystem).toUpperCase() : ''
+  const sevFilter = severity && severity !== 'ALL' ? String(severity).toUpperCase() : ''
+  const q = String(search || '').trim()
+  const safePageSize = Math.min(Math.max(10, Number(pageSize) || 100), 200)
+  const requestedPage = Math.max(1, Math.floor(Number(page) || 1))
+
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      const where: any = {}
+      if (ecoFilter) where.ecosystem = ecoFilter
+      if (sevFilter) where.severity = sevFilter
+      if (q) {
+        where.OR = [
+          { cveId: { contains: q } },
+          { title: { contains: q } },
+          { descriptionZh: { contains: q } },
+          { affectedVersions: { contains: q } },
+          { detectionPattern: { contains: q } },
+          { remediationZh: { contains: q } },
+          { ecosystem: { contains: q.toUpperCase() } }
+        ]
+      }
+
+      const [
+        totalFiltered,
+        totalAll,
+        nodejsCount,
+        mysqlCount,
+        phpCount,
+        nginxCount,
+        activePatternCount,
+        hitAgg
+      ] = await Promise.all([
+        prisma.vulnerabilityIntel.count({ where }),
+        prisma.vulnerabilityIntel.count(),
+        prisma.vulnerabilityIntel.count({ where: { ecosystem: 'NODEJS' } }),
+        prisma.vulnerabilityIntel.count({ where: { ecosystem: 'MYSQL' } }),
+        prisma.vulnerabilityIntel.count({ where: { ecosystem: 'PHP' } }),
+        prisma.vulnerabilityIntel.count({ where: { ecosystem: 'NGINX' } }),
+        prisma.vulnerabilityIntel.count({
+          where: { enabled: true, NOT: { detectionPattern: '' } }
+        }),
+        prisma.vulnerabilityIntel.aggregate({ _sum: { hitCount: true } })
+      ])
+
+      const totalPages = Math.max(1, Math.ceil(totalFiltered / safePageSize))
+      const safePage = Math.min(requestedPage, totalPages)
+
+      const items = await prisma.vulnerabilityIntel.findMany({
+        where,
+        orderBy: [
+          { enabled: 'desc' },
+          { hitCount: 'desc' },
+          { publishedAt: 'desc' },
+          { id: 'desc' }
+        ],
+        skip: (safePage - 1) * safePageSize,
+        take: safePageSize
+      })
+
+      return {
+        items,
+        pagination: {
+          page: safePage,
+          pageSize: safePageSize,
+          totalFiltered,
+          totalPages
+        },
+        stats: {
+          total: totalAll,
+          nodejs: nodejsCount,
+          mysql: mysqlCount,
+          php: phpCount,
+          nginx: nginxCount,
+          activePatternCount,
+          totalHits: Number(hitAgg?._sum?.hitCount || 0)
+        }
+      }
+    } catch (err: any) {
+      lastDbError = err?.message || lastDbError
+    }
+  }
+
+  // Local JSON fallback with full search & 100/page pagination
+  const allItems = readLocalIntel()
+  const qLow = q.toLowerCase()
+  const filtered = allItems.filter((item) => {
+    if (ecoFilter && String(item.ecosystem || '').toUpperCase() !== ecoFilter) return false
+    if (sevFilter && String(item.severity || '').toUpperCase() !== sevFilter) return false
+    if (qLow) {
+      const hay = [
+        item.cveId,
+        item.title,
+        item.descriptionZh,
+        item.affectedVersions,
+        item.detectionPattern,
+        item.remediationZh,
+        item.ecosystem
+      ]
+        .join(' ')
+        .toLowerCase()
+      if (!hay.includes(qLow)) return false
+    }
+    return true
+  })
+
+  const totalFiltered = filtered.length
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / safePageSize))
+  const safePage = Math.min(requestedPage, totalPages)
+  const items = filtered.slice((safePage - 1) * safePageSize, safePage * safePageSize)
+
+  return {
+    items,
+    pagination: {
+      page: safePage,
+      pageSize: safePageSize,
+      totalFiltered,
+      totalPages
+    },
+    stats: {
+      total: allItems.length,
+      nodejs: allItems.filter((i) => i.ecosystem === 'NODEJS').length,
+      mysql: allItems.filter((i) => i.ecosystem === 'MYSQL').length,
+      php: allItems.filter((i) => i.ecosystem === 'PHP').length,
+      nginx: allItems.filter((i) => i.ecosystem === 'NGINX').length,
+      activePatternCount: allItems.filter((i) => i.enabled && i.detectionPattern).length,
+      totalHits: allItems.reduce((sum, i) => sum + Number(i.hitCount || 0), 0)
+    }
+  }
 }
 
 export async function upsertVulnerabilityIntel(item: any) {
