@@ -5,6 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { ShieldStore } from '../server/utils/auditStore.mjs'
+import { GeoCache, isNonPublicOrTestIp } from '../server/utils/geoLookup.mjs'
 import { analyzeWithDify } from '../server/utils/difyClient.mjs'
 import { generateDualDailyReports } from '../server/utils/reportBuilder.mjs'
 import {
@@ -335,6 +336,53 @@ test('ShieldStore supports permanent manual blocks that survive pruneExpiredBloc
     assert.equal(store.removeTempBlock('203.0.113.77'), true)
     const syncAfterUnblock = store.syncNginxBlocklist({ allowlist: ['127.0.0.1', '::1'], nowMs: futureMs })
     assert.equal(syncAfterUnblock.activeProdCount, 0)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('GeoCache labels RFC5737/private IPs honestly and caches public GeoIP lookups without repeat network calls', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-shield-geo-'))
+  try {
+    assert.equal(isNonPublicOrTestIp('127.0.0.1'), true)
+    assert.equal(isNonPublicOrTestIp('203.0.113.88'), true)
+    assert.equal(isNonPublicOrTestIp('202.64.95.186'), false)
+
+    let fetchCalls = 0
+    const mockFetcher = async () => {
+      fetchCalls++
+      return {
+        ok: true,
+        async json() {
+          return {
+            status: 'success',
+            country: 'Hong Kong',
+            countryCode: 'HK',
+            city: 'Central',
+            lat: 22.28,
+            lon: 114.15,
+            isp: 'HKBN'
+          }
+        }
+      }
+    }
+
+    const geo = new GeoCache(tmpDir)
+    const first = await geo.lookupMany(['202.64.95.186', '203.0.113.88', '127.0.0.1'], {
+      fetcher: mockFetcher
+    })
+    assert.equal(fetchCalls, 1)
+    assert.equal(first['202.64.95.186'].resolved, true)
+    assert.equal(first['202.64.95.186'].label, 'Central, Hong Kong')
+    assert.equal(first['203.0.113.88'].resolved, false)
+    assert.equal(first['203.0.113.88'].isTestRange, true)
+    assert.equal(first['127.0.0.1'].isPrivate, true)
+
+    // Second lookup must hit disk/memory cache (0 additional fetches)
+    const geo2 = new GeoCache(tmpDir)
+    const second = await geo2.lookupMany(['202.64.95.186'], { fetcher: mockFetcher })
+    assert.equal(fetchCalls, 1)
+    assert.equal(second['202.64.95.186'].label, 'Central, Hong Kong')
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

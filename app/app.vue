@@ -1,9 +1,15 @@
 <script setup lang="ts">
-const activeMainTab = ref<'control' | 'monitor'>('control')
+type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'reports' | 'vault'
+
+const activeView = ref<NavView>('dashboard')
 const monitorScope = ref<'prod' | 'all'>('prod')
 const activeBlockFilter = ref<'all' | 'manual' | 'permanent'>('all')
-const autoRefreshMonitor = ref(true)
+const autoRefresh = ref(true)
+const showQuickBlockModal = ref(false)
+const selectedTraceEvent = ref<any>(null)
+const hoveredMapPoint = ref<any>(null)
 const hoveredBucketIdx = ref<number | null>(null)
+const sidebarOpenMobile = ref(false)
 
 const overview = ref<any>(null)
 const latestReportData = ref<any>(null)
@@ -19,7 +25,7 @@ const nowMs = ref(Date.now())
 const approveMinutes = ref<number>(60)
 
 let clockTimer: ReturnType<typeof setInterval> | null = null
-let monitorPollTimer: ReturnType<typeof setInterval> | null = null
+let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const manualBlockForm = reactive({
   ip: '',
@@ -97,6 +103,20 @@ const presets = [
   }
 ]
 
+function projectGeo(lat: number, lon: number) {
+  const x = ((lon + 180) / 360) * 800
+  const y = ((90 - lat) / 180) * 380
+  return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) }
+}
+
+function buildArcPath(x1: number, y1: number, x2: number, y2: number) {
+  const mx = (x1 + x2) / 2
+  const dist = Math.hypot(x2 - x1, y2 - y1)
+  const lift = Math.min(85, Math.max(24, dist * 0.24))
+  const my = Math.max(18, (y1 + y2) / 2 - lift)
+  return `M${x1},${y1} Q${mx.toFixed(1)},${my.toFixed(1)} ${x2},${y2}`
+}
+
 function formatDurationLabel(minutes: number) {
   if (minutes === -1) return '永久封鎖'
   if (!minutes || minutes < 60) return `${minutes || 30} 分鐘`
@@ -120,16 +140,15 @@ function formatLocalTime(iso?: string | null) {
   })
 }
 
-function formatShortTime(iso?: string | null) {
-  if (!iso) return '--:--:--'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleTimeString('zh-TW', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false
-  })
+function formatRelativeTime(iso?: string | null) {
+  if (!iso) return '-'
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return iso
+  const diffSec = Math.max(0, Math.floor((nowMs.value - ms) / 1000))
+  if (diffSec < 60) return `${diffSec} 秒前`
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分鐘前`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小時前`
+  return `${Math.floor(diffSec / 86400)} 天前`
 }
 
 function formatRemaining(expiresAtMs?: number | null, permanent?: boolean) {
@@ -141,8 +160,8 @@ function formatRemaining(expiresAtMs?: number | null, permanent?: boolean) {
   const hours = Math.floor((diffSec % 86400) / 3600)
   const mins = Math.floor((diffSec % 3600) / 60)
   const secs = diffSec % 60
-  if (days > 0) return `剩餘 ${days} 天 ${hours} 小時`
-  if (hours > 0) return `剩餘 ${hours} 小時 ${mins} 分`
+  if (days > 0) return `剩餘 ${days} 天 ${hours} 時`
+  if (hours > 0) return `剩餘 ${hours} 時 ${mins} 分`
   return `剩餘 ${mins} 分 ${secs} 秒`
 }
 
@@ -152,6 +171,11 @@ function applyPreset(p: (typeof presets)[number]) {
   form.path = p.path
   form.userAgent = p.userAgent
   form.payload = p.payload
+}
+
+function switchView(v: NavView) {
+  activeView.value = v
+  sidebarOpenMobile.value = false
 }
 
 async function refreshAll() {
@@ -233,13 +257,7 @@ async function submitManualBlock(override?: {
     const minutes = isPermanent ? -1 : Number(duration)
     await $fetch('/api/blocks/manual', {
       method: 'POST',
-      body: {
-        ip: targetIp,
-        duration,
-        minutes,
-        permanent: isPermanent,
-        reasonZh
-      }
+      body: { ip: targetIp, duration, minutes, permanent: isPermanent, reasonZh }
     })
     message.value = isPermanent
       ? `已手動永久封鎖 ${targetIp}，並已同步寫入 Nginx 全站封鎖清單。`
@@ -247,6 +265,7 @@ async function submitManualBlock(override?: {
     if (!override) {
       manualBlockForm.ip = ''
       manualBlockForm.reasonZh = ''
+      showQuickBlockModal.value = false
     }
     await refreshAll()
   } catch (err: any) {
@@ -312,20 +331,18 @@ const durationChoices = computed(() => {
   return list
 })
 
-const filteredHudBlocks = computed(() => {
+const filteredBlocks = computed(() => {
   const list = (overview.value?.tempBlocks || []).slice().sort((a: any, b: any) => {
     const aManual = a.actor === 'node0-manual' ? 1 : 0
     const bManual = b.actor === 'node0-manual' ? 1 : 0
     if (bManual !== aManual) return bManual - aManual
-    if (Boolean(b.permanent) !== Boolean(a.permanent)) return Number(Boolean(b.permanent)) - Number(Boolean(a.permanent))
+    if (Boolean(b.permanent) !== Boolean(a.permanent)) {
+      return Number(Boolean(b.permanent)) - Number(Boolean(a.permanent))
+    }
     return String(b.blockedAt || '').localeCompare(String(a.blockedAt || ''))
   })
-  if (activeBlockFilter.value === 'manual') {
-    return list.filter((b: any) => b.actor === 'node0-manual')
-  }
-  if (activeBlockFilter.value === 'permanent') {
-    return list.filter((b: any) => Boolean(b.permanent))
-  }
+  if (activeBlockFilter.value === 'manual') return list.filter((b: any) => b.actor === 'node0-manual')
+  if (activeBlockFilter.value === 'permanent') return list.filter((b: any) => Boolean(b.permanent))
   return list
 })
 
@@ -339,47 +356,96 @@ const monitorData = computed(() => {
     return {
       totalThreats: 0,
       peakHourCount: 0,
+      aiAnalyzedCount: 0,
+      aiDifyCount: 0,
       severityCounts: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 },
       timeline: [],
       categories: [],
       topAttackers: [],
-      liveFeed: []
+      liveFeed: [],
+      threatMap: {
+        serverNode: { label: 'Hong Kong Origin Node', lat: 22.3193, lon: 114.1694 },
+        points: [],
+        topLocations: []
+      }
     }
   }
   return monitorScope.value === 'prod' ? m.prod : m.all
 })
 
-const threatLevel = computed(() => {
-  const sev = monitorData.value.severityCounts
-  const peak = monitorData.value.peakHourCount
-  if ((sev.CRITICAL || 0) >= 3 || peak >= 10) {
-    return { label: 'CRITICAL', zh: '高度警戒', cls: 'lvl-crit', pct: 95 }
-  }
-  if ((sev.CRITICAL || 0) >= 1 || (sev.HIGH || 0) >= 3 || peak >= 4) {
-    return { label: 'HIGH', zh: '活躍攻擊', cls: 'lvl-high', pct: 74 }
-  }
-  if (monitorData.value.totalThreats >= 1) {
-    return { label: 'ELEVATED', zh: '低度探測', cls: 'lvl-med', pct: 42 }
-  }
-  return { label: 'CALM', zh: '清明平穩', cls: 'lvl-ok', pct: 16 }
+// Top KPI 1: Mini vertical bar sparkline (last 16 hours)
+const miniThreatBars = computed(() => {
+  const tl = (monitorData.value.timeline || []).slice(-16)
+  const maxV = Math.max(2, ...tl.map((b: any) => (b.blocked || 0) + (b.queued || 0) + (b.allowed || 0)))
+  return tl.map((b: any, i: number) => {
+    const threats = (b.blocked || 0) + (b.queued || 0)
+    const total = b.total || 0
+    const val = threats > 0 ? threats : total
+    return {
+      idx: i,
+      label: b.label,
+      pct: Math.max(16, Math.round((val / maxV) * 100)),
+      hasThreat: threats > 0
+    }
+  })
 })
 
-// Futuristic 24h SVG Area + Line Chart geometry
+// Top KPI 2: Block ratio donut
+const blockCoveragePct = computed(() => {
+  const active = overview.value?.nginxSync?.activeProdCount ?? 0
+  const threats = monitorData.value.totalThreats || 0
+  if (threats === 0) return active > 0 ? 100 : 0
+  return Math.min(100, Math.round((active / Math.max(1, monitorData.value.topAttackers.length || active)) * 100))
+})
+
+// Top KPI 3: Compliance Arc
+const complianceScore = computed(() => Number(overview.value?.complianceScore ?? 0))
+
+// Top KPI 4: Mini pulse waveform bars
+const aiPulseBars = computed(() => {
+  const tl = (monitorData.value.timeline || []).slice(-14)
+  const maxV = Math.max(1, ...tl.map((b: any) => b.total || 0))
+  return tl.map((b: any, idx: number) => {
+    const h = b.total > 0 ? Math.max(22, Math.round((b.total / maxV) * 100)) : 18 + ((idx * 17) % 24)
+    return { idx, h, active: (b.blocked || 0) + (b.queued || 0) > 0 }
+  })
+})
+
+// Projected GeoIP Threat Map hotspots + attack arcs to Hong Kong server
+const projectedMap = computed(() => {
+  const tm = monitorData.value.threatMap
+  const srv = projectGeo(tm.serverNode?.lat ?? 22.3193, tm.serverNode?.lon ?? 114.1694)
+  const maxC = Math.max(1, ...(tm.points || []).map((p: any) => p.count || 1))
+  const points = (tm.points || []).map((pt: any) => {
+    const pos = projectGeo(pt.lat, pt.lon)
+    const ratio = (pt.count || 1) / maxC
+    const r = Number((10 + ratio * 22).toFixed(1))
+    return {
+      ...pt,
+      x: pos.x,
+      y: pos.y,
+      r,
+      arcPath: buildArcPath(pos.x, pos.y, srv.x, srv.y)
+    }
+  })
+  return { server: { ...tm.serverNode, ...srv }, points, topLocations: tm.topLocations || [] }
+})
+
+// 24h Waveform Chart geometry
 const chartGeom = computed(() => {
   const buckets = monitorData.value.timeline || []
   const w = 820
-  const h = 210
-  const padL = 36
-  const padR = 16
-  const padT = 18
-  const padB = 28
+  const h = 190
+  const padL = 34
+  const padR = 14
+  const padT = 16
+  const padB = 26
   const innerW = w - padL - padR
   const innerH = h - padT - padB
   const maxVal = Math.max(
     4,
     ...buckets.map((b: any) => Math.max(b.total || 0, (b.blocked || 0) + (b.queued || 0)))
   )
-
   const points = buckets.map((b: any, i: number) => {
     const x = padL + (buckets.length > 1 ? (i / (buckets.length - 1)) * innerW : 0)
     const threats = (b.blocked || 0) + (b.queued || 0)
@@ -397,7 +463,6 @@ const chartGeom = computed(() => {
       label: b.label
     }
   })
-
   const threatLine = points.map((p: any, idx: number) => `${idx === 0 ? 'M' : 'L'}${p.x},${p.yThreat}`).join(' ')
   const totalLine = points.map((p: any, idx: number) => `${idx === 0 ? 'M' : 'L'}${p.x},${p.yTotal}`).join(' ')
   const baseY = padT + innerH
@@ -405,59 +470,27 @@ const chartGeom = computed(() => {
     points.length > 0
       ? `${threatLine} L${points[points.length - 1].x},${baseY} L${points[0].x},${baseY} Z`
       : ''
-
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => ({
+  const yTicks = [0, 0.5, 1].map((ratio) => ({
     y: Number((padT + innerH - ratio * innerH).toFixed(1)),
     val: Math.round(ratio * maxVal)
   }))
-
-  return { w, h, padL, baseY, maxVal, points, threatLine, totalLine, threatArea, yTicks }
+  return { w, h, padL, baseY, points, threatLine, totalLine, threatArea, yTicks }
 })
 
 const hoveredPoint = computed(() => {
   const pts = chartGeom.value.points
   if (!pts.length) return null
-  if (hoveredBucketIdx.value !== null && pts[hoveredBucketIdx.value]) {
-    return pts[hoveredBucketIdx.value]
-  }
+  if (hoveredBucketIdx.value !== null && pts[hoveredBucketIdx.value]) return pts[hoveredBucketIdx.value]
   return pts[pts.length - 1]
 })
 
-// Severity Donut Ring geometry
-const donutSegments = computed(() => {
-  const s = monitorData.value.severityCounts || { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }
-  const items = [
-    { key: 'CRITICAL', label: '危急 CRITICAL', count: s.CRITICAL || 0, color: '#ff4d6d' },
-    { key: 'HIGH', label: '高風險 HIGH', count: s.HIGH || 0, color: '#f5b942' },
-    { key: 'MEDIUM', label: '中風險 MEDIUM', count: s.MEDIUM || 0, color: '#38e8ff' },
-    { key: 'LOW', label: '正常 LOW', count: s.LOW || 0, color: '#4fd18b' }
-  ]
-  const total = items.reduce((acc, it) => acc + it.count, 0)
-  const radius = 58
-  const circumference = 2 * Math.PI * radius
-  let offset = 0
-  const arcs = items.map((it) => {
-    const frac = total > 0 ? it.count / total : 0
-    const len = frac * circumference
-    const seg = {
-      ...it,
-      pct: total > 0 ? Math.round(frac * 100) : 0,
-      dasharray: `${len.toFixed(2)} ${(circumference - len).toFixed(2)}`,
-      dashoffset: (-offset).toFixed(2)
-    }
-    offset += len
-    return seg
-  })
-  return { total, radius, circumference, arcs }
-})
-
-function syncMonitorPolling() {
-  if (monitorPollTimer) {
-    clearInterval(monitorPollTimer)
-    monitorPollTimer = null
+function syncPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
   }
-  if (activeMainTab.value === 'monitor' && autoRefreshMonitor.value) {
-    monitorPollTimer = setInterval(() => {
+  if (autoRefresh.value) {
+    pollTimer = setInterval(() => {
       if (!busy.value && !manualBusy.value) {
         refreshAll().catch(() => {})
       }
@@ -465,9 +498,7 @@ function syncMonitorPolling() {
   }
 }
 
-watch([activeMainTab, autoRefreshMonitor], () => {
-  syncMonitorPolling()
-})
+watch(autoRefresh, () => syncPolling())
 
 onMounted(async () => {
   await refreshAll()
@@ -477,1188 +508,1650 @@ onMounted(async () => {
   clockTimer = setInterval(() => {
     nowMs.value = Date.now()
   }, 1000)
-  syncMonitorPolling()
+  syncPolling()
 })
 
 onUnmounted(() => {
-  if (clockTimer) {
-    clearInterval(clockTimer)
-    clockTimer = null
-  }
-  if (monitorPollTimer) {
-    clearInterval(monitorPollTimer)
-    monitorPollTimer = null
-  }
+  if (clockTimer) clearInterval(clockTimer)
+  if (pollTimer) clearInterval(pollTimer)
 })
 </script>
 
 <template>
-  <div class="shell">
-    <header class="topbar">
-      <div>
-        <h1>Light Shield · 光之協定伺服器防護中心</h1>
-        <p class="sub">
-          Nuxt 4.7.1 + Dify AI + Node 0 混合模式（全站 Nginx 封鎖同步 · 實時攻擊監控 HUD · 每日雙報告）
-        </p>
-      </div>
-      <div class="badges" v-if="overview">
-        <span class="badge" :class="overview.dashboardAllowlistOnly ? 'ok' : 'warn'">
-          白名單獨佔鎖：{{ overview.dashboardAllowlistOnly ? '已開啟' : '未開啟' }}
-          <template v-if="overview.clientIp"> ({{ overview.clientIp }})</template>
-        </span>
-        <span class="badge" :class="overview.auditIntegrity.valid ? 'ok' : 'bad'">
-          SHA-256 日誌：{{ overview.auditIntegrity.valid ? '完整' : '異常' }} ({{ overview.auditIntegrity.entries }} 筆)
-        </span>
-        <span class="badge" :class="overview.dify.configured ? 'ok' : 'warn'">
-          Dify：{{ overview.dify.configured ? `已連線 (${overview.dify.mode})` : '本機規則降級模式' }}
-        </span>
-      </div>
-    </header>
-
-    <div v-if="message" class="toast">{{ message }}</div>
-    <div v-if="errorMessage" class="toast toast-err">{{ errorMessage }}</div>
-
-    <!-- Main Navigation Tabs -->
-    <nav class="main-nav" v-if="overview">
-      <div class="main-nav-inner">
-        <button
-          class="nav-tab"
-          :class="{ active: activeMainTab === 'control' }"
-          @click="activeMainTab = 'control'"
-        >
-          <span>🛡️ 0 號節點防護控制台</span>
-          <span v-if="pendingApprovals.length" class="tab-pill warn-pill">{{ pendingApprovals.length }}</span>
-        </button>
-        <button
-          class="nav-tab nav-tab-hud"
-          :class="{ active: activeMainTab === 'monitor' }"
-          @click="activeMainTab = 'monitor'"
-        >
-          <span class="pulse-dot"></span>
-          <span>⚡ 實時攻擊監控 HUD（即時圖表 &amp; 手動封鎖）</span>
-          <span class="tab-pill cyan-pill">{{ overview.nginxSync?.activeProdCount ?? 0 }} 封鎖</span>
-        </button>
-      </div>
-    </nav>
-
-    <!-- TAB 1: Original Node 0 Control Dashboard -->
-    <main class="container" v-if="overview && activeMainTab === 'control'">
-      <!-- KPI Row -->
-      <section class="kpis">
-        <div class="kpi">
-          <span>總檢核事件</span>
-          <strong>{{ overview.stats.totalEvents }}</strong>
-        </div>
-        <div class="kpi warn-border">
-          <span>硬邊界即時暫封</span>
-          <strong>{{ overview.stats.autoBlocked }}</strong>
-        </div>
-        <div class="kpi gold-border">
-          <span>待 0 號節點簽核</span>
-          <strong>{{ overview.stats.pendingApprovals }}</strong>
-        </div>
-        <div class="kpi ok-border">
-          <span>生效中封鎖 IP（永久 {{ overview.stats.permanentBlocks || 0 }}）</span>
-          <strong>{{ overview.stats.activeBlocks }}</strong>
-        </div>
-      </section>
-
-      <!-- Live Inspector -->
-      <section class="card">
-        <div class="card-head">
-          <h2>1. 即時流量／攻擊模擬檢核（Layer 1 硬邊界 → Layer 2 Dify AI → Layer 3 混合處置）</h2>
-        </div>
-
-        <div class="preset-row">
-          <button v-for="p in presets" :key="p.label" class="chip" @click="applyPreset(p)">
-            {{ p.label }}
-          </button>
-        </div>
-
-        <div class="form-grid">
-          <label>來源 IP <input v-model="form.ip" /></label>
-          <label>Method
-            <select v-model="form.method">
-              <option>GET</option>
-              <option>POST</option>
-              <option>PUT</option>
-              <option>DELETE</option>
-            </select>
-          </label>
-          <label class="span2">請求路徑 Path <input v-model="form.path" /></label>
-          <label>User-Agent <input v-model="form.userAgent" /></label>
-          <label class="span3">請求載荷 / AI 對話內容 Payload <input v-model="form.payload" /></label>
-        </div>
-
-        <div class="actions" style="align-items: center;">
-          <button class="primary" :disabled="busy" @click="runInspect">
-            {{ busy ? '分析中...' : '送入 Light Shield 檢核' }}
-          </button>
-          <label class="test-toggle">
-            <input v-model="form.isTest" type="checkbox" />
-            標記為模擬檢核（<code>[TEST]</code>，寫入報告與審計日誌時與真實流量區隔）
-          </label>
-        </div>
-
-        <div v-if="inspectResult" class="result-box">
-          <div class="row-between">
-            <div>
-              <span
-                class="badge"
-                :class="
-                  inspectResult.record.decision === 'ALLOW'
-                    ? 'ok'
-                    : inspectResult.record.decision === 'ASK'
-                      ? 'warn'
-                      : 'bad'
-                "
-              >
-                {{ inspectResult.record.decision }} · {{ inspectResult.record.hybridAction }} ({{ inspectResult.record.severity }})
-              </span>
-              <span class="muted" style="margin-left: 8px;">AI 引擎：{{ inspectResult.record.aiAnalysis.provider }}</span>
-            </div>
-          </div>
-          <p><strong>威脅摘要：</strong>{{ inspectResult.record.aiAnalysis.aiSummaryZh }}</p>
-          <p v-if="inspectResult.record.aiAnalysis.remediationZh">
-            <strong>建議修補：</strong>{{ inspectResult.record.aiAnalysis.remediationZh }}
-          </p>
-          <div class="tri">
-            <p><strong>Self：</strong>{{ inspectResult.record.triTransparent.self }}</p>
-            <p><strong>Partner：</strong>{{ inspectResult.record.triTransparent.partner }}</p>
-            <p><strong>Environment：</strong>{{ inspectResult.record.triTransparent.environment }}</p>
-          </div>
-        </div>
-      </section>
-
-      <!-- Two-column Queue + Active Blocks -->
-      <section class="two-col">
-        <div class="card">
-          <h2>2. 待 0 號節點簽核佇列（{{ pendingApprovals.length }} 件）</h2>
-          <p class="muted" v-if="pendingApprovals.length === 0">
-            目前沒有待簽核事件。測試「AI 提示注入」或「後台掃描探測」後，事件會出現在此處等待你的決定。
-          </p>
-          <div v-for="item in pendingApprovals" :key="item.id" class="approval-card">
-            <div class="row-between">
-              <code>{{ item.ip }} · {{ item.method }} {{ item.path }}</code>
-              <span class="badge warn">{{ item.severity }}</span>
-            </div>
-            <p class="small">{{ item.aiAnalysis?.aiSummaryZh || item.reasonZh }}</p>
-            <div class="tri small">
-              <p><strong>Partner：</strong>{{ item.triTransparent?.partner }}</p>
-              <p><strong>Environment：</strong>{{ item.triTransparent?.environment }}</p>
-            </div>
-            <div class="actions" style="align-items: center;">
-              <select v-model.number="approveMinutes" class="duration-select" aria-label="封鎖時長">
-                <option v-for="opt in durationChoices" :key="opt.minutes" :value="opt.minutes">
-                  {{ opt.minutes === -1 ? '♾️ 永久封鎖' : `暫封 ${opt.label}` }}
-                </option>
-              </select>
-              <button class="danger nowrap-btn" :disabled="busy" @click="handleApproval(item.id, 'APPROVE')">
-                {{ approveMinutes === -1 ? '核准永久封鎖' : `核准暫封（${formatDurationLabel(approveMinutes)}）` }}
-              </button>
-              <button class="ghost nowrap-btn" :disabled="busy" @click="handleApproval(item.id, 'DISMISS')">
-                忽略（標記誤報）
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <h2>3. 生效中封鎖名單（可隨時一鍵回滾解封）</h2>
-          <p class="muted small">
-            管理員白名單 IP：<code>{{ overview.allowlist.join(', ') }}</code>（永不自動封鎖）
-            <br />
-            自動暫封預設時長：<strong>{{ formatDurationLabel(overview.defaultTempBlockMinutes) }}</strong>（修改 <code>.env</code> 的 <code>TEMP_BLOCK_MINUTES</code> 即生效）
-            <br />
-            Nginx 全站封鎖清單：已寫入 <strong>{{ overview.nginxSync?.activeProdCount ?? 0 }}</strong> 個真實 <code>PROD</code> IP
-            <span v-if="overview.nginxSync?.skippedTestCount">
-              （已隔離 <strong>{{ overview.nginxSync.skippedTestCount }}</strong> 個 <code>[TEST]</code> 模擬 IP）
-            </span>
-          </p>
-          <p class="muted" v-if="overview.tempBlocks.length === 0">目前沒有封鎖中的 IP。</p>
-          <div v-for="blk in overview.tempBlocks" :key="blk.ip" class="block-row">
-            <div class="block-info">
-              <div class="block-head">
-                <strong><code>{{ blk.ip }}</code></strong>
-                <span class="badge" :class="blk.isTest ? 'muted-badge' : 'bad'">
-                  {{ blk.isTest ? 'TEST（不寫入 Nginx）' : 'PROD（全站 Nginx 封鎖）' }}
-                </span>
-                <span class="badge" :class="blk.permanent ? 'perm-badge' : 'warn'">
-                  {{ formatRemaining(blk.expiresAtMs, blk.permanent) }}
-                </span>
-              </div>
-              <div class="small muted">{{ blk.reasonZh }}</div>
-              <div class="small muted">
-                操作者：{{ blk.actor }} ·
-                <template v-if="blk.permanent">到期：永不過期（可隨時一鍵解封）</template>
-                <template v-else>到期（本機時間）：{{ formatLocalTime(blk.expiresAt) }}</template>
-              </div>
-            </div>
-            <button class="ghost nowrap-btn" :disabled="busy" @click="unblockIp(blk.ip)">一鍵解封</button>
-          </div>
-
-          <div v-if="overview.blockHistory?.length" class="history-box">
-            <h3>近期已到期／已解封紀錄（最新 {{ Math.min(overview.blockHistory.length, 8) }} 筆）</h3>
-            <div v-for="(hist, idx) in overview.blockHistory.slice(0, 8)" :key="`${hist.ip}-${hist.endedAt}-${idx}`" class="history-row">
-              <div>
-                <code>{{ hist.ip }}</code>
-                <span class="badge" :class="hist.endReason === 'MANUAL_UNBLOCK' ? 'ok' : 'muted-badge'" style="margin-left: 6px;">
-                  {{ hist.endReason === 'MANUAL_UNBLOCK' ? '0 號節點解封' : '到期自動解除' }}
-                </span>
-                <div class="small muted">{{ hist.reasonZh }}</div>
-              </div>
-              <span class="small muted">{{ formatLocalTime(hist.endedAt) }}</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Daily Dual Reports -->
-      <section class="card">
-        <div class="row-between" style="flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
-          <h2 style="margin: 0;">4. 每日雙報告中心（防護報告 + 光之協定報告）</h2>
-          <div class="actions" style="margin: 0;">
-            <button class="primary" :disabled="reportBusy" @click="generateReports">
-              {{ reportBusy ? '產出中...' : '立即產出今日雙報告' }}
-            </button>
-            <button
-              v-if="latestReportData?.report"
-              class="ghost"
-              @click="downloadMarkdown(activeReportTab)"
-            >
-              下載目前報告 (.md)
-            </button>
-          </div>
-        </div>
-
-        <div v-if="latestReportData?.report">
-          <div class="tabs">
-            <button
-              :class="{ active: activeReportTab === 'defense' }"
-              @click="activeReportTab = 'defense'"
-            >
-              每日伺服器防護報告 ({{ latestReportData.report.date }})
-            </button>
-            <button
-              :class="{ active: activeReportTab === 'protocol' }"
-              @click="activeReportTab = 'protocol'"
-            >
-              每日光之協定報告 ({{ latestReportData.report.date }})
-            </button>
-          </div>
-          <pre class="report-pre">{{
-            activeReportTab === 'defense'
-              ? latestReportData.report.defenseMarkdown
-              : latestReportData.report.lightProtocolMarkdown
-          }}</pre>
-        </div>
-        <p v-else class="muted">
-          尚未產出報告。點擊右上角「立即產出今日雙報告」，或設定 aaPanel 每日排程自動產出。
-        </p>
-      </section>
-
-      <!-- Audit Log -->
-      <section class="card">
-        <h2>5. SHA-256 防竄改審計時間軸（最新 30 筆）</h2>
-        <div class="audit-list">
-          <div v-for="log in overview.recentAudit" :key="log.entry_hash" class="audit-row">
-            <span>
-              <strong>[{{ log.decision }}]</strong>
-              <code>{{ log.action }}</code>
-              <span class="muted"> → {{ log.outcome }}</span>
-            </span>
-            <span class="muted small">{{ log.timestamp }}</span>
-          </div>
-          <p v-if="overview.recentAudit.length === 0" class="muted">尚無審計紀錄。</p>
-        </div>
-      </section>
-    </main>
-
-    <!-- TAB 2: Futuristic Live Attack Monitor HUD -->
-    <main class="container hud-stage" v-if="overview && activeMainTab === 'monitor'">
-      <!-- HUD Toolbar -->
-      <section class="hud-toolbar">
-        <div class="hud-live-status">
-          <span class="pulse-dot pulse-lg"></span>
+  <div class="sec-app">
+    <!-- Left Full-Height Security Sidebar -->
+    <aside class="sidebar" :class="{ open: sidebarOpenMobile }">
+      <div class="sb-top">
+        <div class="brand">
+          <span class="brand-mark"></span>
           <div>
-            <div class="hud-kicker">LIGHT SHIELD · TELEMETRY COMMAND HUD</div>
-            <div class="small muted">
-              實時攻擊監控中 · 上次同步 {{ lastSyncedAt || '--:--:--' }}
-              <span v-if="autoRefreshMonitor"> · 每 5 秒自動遙測</span>
-            </div>
+            <div class="brand-name">LIGHT · SHIELD</div>
+            <div class="brand-sub">NODE 0 SECURITY OS</div>
           </div>
         </div>
 
-        <div class="hud-controls">
+        <button class="cta-block" @click="showQuickBlockModal = true">
+          <span>手動封鎖 IP</span>
+          <span class="cta-plus">+</span>
+        </button>
+
+        <nav class="sb-nav">
+          <button
+            class="sb-item"
+            :class="{ active: activeView === 'dashboard' }"
+            @click="switchView('dashboard')"
+          >
+            <span class="sb-ico">◈</span>
+            <span>Threat HUD 總覽</span>
+          </button>
+          <button
+            class="sb-item"
+            :class="{ active: activeView === 'ai-trace' }"
+            @click="switchView('ai-trace')"
+          >
+            <span class="sb-ico">◎</span>
+            <span>AI 實時追蹤</span>
+            <span class="sb-tag live-tag">LIVE</span>
+          </button>
+          <button
+            class="sb-item"
+            :class="{ active: activeView === 'incidents' }"
+            @click="switchView('incidents')"
+          >
+            <span class="sb-ico">⛨</span>
+            <span>封鎖名單 &amp; 簽核</span>
+            <span v-if="overview?.stats?.activeBlocks" class="sb-tag">
+              {{ overview.stats.activeBlocks }}
+            </span>
+          </button>
+          <button
+            class="sb-item"
+            :class="{ active: activeView === 'reports' }"
+            @click="switchView('reports')"
+          >
+            <span class="sb-ico">▤</span>
+            <span>每日雙報告</span>
+          </button>
+          <button
+            class="sb-item"
+            :class="{ active: activeView === 'vault' }"
+            @click="switchView('vault')"
+          >
+            <span class="sb-ico">⬡</span>
+            <span>SHA-256 審計鏈</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sb-bottom" v-if="overview">
+        <div class="sb-status-list">
+          <div class="sb-stat-line">
+            <span class="dot" :class="overview.dashboardAllowlistOnly ? 'dot-green' : 'dot-amber'"></span>
+            <span>白名單鎖：{{ overview.dashboardAllowlistOnly ? '已鎖定' : '未開' }}</span>
+          </div>
+          <div class="sb-stat-line">
+            <span class="dot" :class="overview.dify.configured ? 'dot-green' : 'dot-amber'"></span>
+            <span>Dify AI：{{ overview.dify.configured ? overview.dify.mode : '本機降級' }}</span>
+          </div>
+          <div class="sb-stat-line">
+            <span class="dot" :class="overview.auditIntegrity.valid ? 'dot-green' : 'dot-red'"></span>
+            <span>審計鏈：{{ overview.auditIntegrity.valid ? '完整' : '異常' }} ({{ overview.auditIntegrity.entries }})</span>
+          </div>
+        </div>
+
+        <div class="sb-user">
+          <div class="avatar">0</div>
+          <div class="user-meta">
+            <div class="user-name">Node 0 · Brian</div>
+            <div class="user-ip mono">{{ overview.clientIp || '127.0.0.1' }}</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Full-Screen Main Canvas -->
+    <div class="workspace">
+      <!-- Slim Top Command Bar -->
+      <header class="cmd-bar">
+        <div class="cmd-left">
+          <button class="mobile-menu-btn" @click="sidebarOpenMobile = !sidebarOpenMobile">☰</button>
+          <div class="cmd-live">
+            <span class="pulse-dot"></span>
+            <span class="mono cmd-status">
+              {{ autoRefresh ? 'AI LIVE TRACKING · 5S SYNC' : 'MANUAL SYNC' }}
+            </span>
+            <span class="muted small">· {{ lastSyncedAt || '--:--:--' }}</span>
+          </div>
+        </div>
+
+        <div class="cmd-right">
           <div class="seg-group">
             <button
               class="seg-btn"
               :class="{ active: monitorScope === 'prod' }"
               @click="monitorScope = 'prod'"
             >
-              僅真實攻擊 PROD
+              真實流量 PROD
             </button>
             <button
               class="seg-btn"
               :class="{ active: monitorScope === 'all' }"
               @click="monitorScope = 'all'"
             >
-              全部事件（含 TEST）
+              全部 (含 TEST)
             </button>
           </div>
           <button
-            class="hud-btn"
-            :class="{ active: autoRefreshMonitor }"
-            @click="autoRefreshMonitor = !autoRefreshMonitor"
+            class="ghost-sm"
+            :class="{ 'is-on': autoRefresh }"
+            @click="autoRefresh = !autoRefresh"
           >
-            {{ autoRefreshMonitor ? '自動刷新：開 (5s)' : '自動刷新：關' }}
+            {{ autoRefresh ? '自動追蹤：開' : '自動追蹤：關' }}
           </button>
-          <button class="hud-btn hud-btn-cyan" @click="refreshAll">立即同步</button>
+          <button class="ghost-sm" @click="refreshAll">同步</button>
         </div>
-      </section>
+      </header>
 
-      <!-- HUD KPI Telemetry Strip -->
-      <section class="hud-kpis">
-        <div class="hud-card hud-kpi">
-          <div class="hud-label">THREAT LEVEL · 威脅警戒</div>
-          <div class="hud-kpi-row">
-            <strong class="hud-num" :class="threatLevel.cls">{{ threatLevel.label }}</strong>
-            <span class="hud-subtag">{{ threatLevel.zh }}</span>
-          </div>
-          <div class="energy-bar">
-            <div class="energy-fill" :class="threatLevel.cls" :style="{ width: `${threatLevel.pct}%` }"></div>
-          </div>
-        </div>
+      <div v-if="message" class="banner banner-ok">{{ message }}</div>
+      <div v-if="errorMessage" class="banner banner-err">{{ errorMessage }}</div>
 
-        <div class="hud-card hud-kpi">
-          <div class="hud-label">CAPTURED THREATS · 累計威脅事件</div>
-          <div class="hud-kpi-row">
-            <strong class="hud-num neon-crimson">{{ monitorData.totalThreats }}</strong>
-            <span class="hud-subtag">24H 峰值 {{ monitorData.peakHourCount }}/時</span>
-          </div>
-          <div class="small muted">檢視範圍：{{ monitorScope === 'prod' ? '真實伺服器流量 (PROD)' : '全部事件 (PROD + TEST)' }}</div>
-        </div>
+      <main class="stage" v-if="overview">
+        <!-- ================= VIEW 1: THREAT HUD DASHBOARD (100% SCREEN) ================= -->
+        <template v-if="activeView === 'dashboard'">
+          <!-- Top 4 Micro-Chart KPI Cards (CY·FOCUS inspired) -->
+          <section class="kpi-strip">
+            <!-- KPI 1: Threats + vertical green/ember sparkline -->
+            <div class="kpi-box">
+              <div class="kpi-head">
+                <span>累計攔截威脅</span>
+                <span class="delta delta-ember">24H 峰 {{ monitorData.peakHourCount }}</span>
+              </div>
+              <div class="kpi-body">
+                <div>
+                  <strong class="kpi-val">{{ monitorData.totalThreats }}</strong>
+                  <div class="kpi-sub">總檢核 {{ overview.stats.totalEvents }} 筆</div>
+                </div>
+                <div class="spark-bars" aria-hidden="true">
+                  <span
+                    v-for="bar in miniThreatBars"
+                    :key="bar.idx"
+                    class="spark-col"
+                    :class="bar.hasThreat ? 'col-ember' : 'col-green'"
+                    :style="{ height: `${bar.pct}%` }"
+                    :title="bar.label"
+                  ></span>
+                </div>
+              </div>
+            </div>
 
-        <div class="hud-card hud-kpi">
-          <div class="hud-label">NGINX GLOBAL DENY · 全站封鎖 IP</div>
-          <div class="hud-kpi-row">
-            <strong class="hud-num neon-cyan">{{ overview.nginxSync?.activeProdCount ?? 0 }}</strong>
-            <span class="hud-subtag">永久 {{ overview.stats.permanentBlocks || 0 }} · 限時 {{ overview.stats.timedBlocks || 0 }}</span>
-          </div>
-          <div class="small muted">全伺服器 Nginx 實時套用（白名單隔離保護）</div>
-        </div>
+            <!-- KPI 2: Active Nginx Blocks + amber circular ring -->
+            <div class="kpi-box">
+              <div class="kpi-head">
+                <span>全站 Nginx 封鎖</span>
+                <span class="delta delta-amber">永久 {{ overview.stats.permanentBlocks || 0 }}</span>
+              </div>
+              <div class="kpi-body">
+                <div>
+                  <strong class="kpi-val">{{ overview.nginxSync?.activeProdCount ?? 0 }}</strong>
+                  <div class="kpi-sub">限時 {{ overview.stats.timedBlocks || 0 }} · 手動 {{ manualBlocksCount }}</div>
+                </div>
+                <svg viewBox="0 0 48 48" class="mini-ring">
+                  <circle cx="24" cy="24" r="18" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="5" />
+                  <circle
+                    cx="24"
+                    cy="24"
+                    r="18"
+                    fill="none"
+                    stroke="#f5a623"
+                    stroke-width="5"
+                    stroke-linecap="round"
+                    transform="rotate(-90 24 24)"
+                    :stroke-dasharray="`${(blockCoveragePct / 100) * 113.1} 113.1`"
+                  />
+                  <text x="24" y="27" text-anchor="middle" fill="#e8eaed" font-size="9.5" font-family="Consolas, monospace">
+                    {{ blockCoveragePct }}%
+                  </text>
+                </svg>
+              </div>
+            </div>
 
-        <div class="hud-card hud-kpi">
-          <div class="hud-label">NODE 0 QUEUE · 待人類主權簽核</div>
-          <div class="hud-kpi-row">
-            <strong class="hud-num neon-gold">{{ overview.stats.pendingApprovals }}</strong>
-            <button
-              v-if="overview.stats.pendingApprovals > 0"
-              class="hud-mini-link"
-              @click="activeMainTab = 'control'"
-            >
-              前往簽核 →
-            </button>
-          </div>
-          <div class="small muted">可疑事件保持人工覆核，零誤殺</div>
-        </div>
-      </section>
+            <!-- KPI 3: Light Protocol Compliance Score + emerald arc -->
+            <div class="kpi-box">
+              <div class="kpi-head">
+                <span>光之協定合規指數</span>
+                <span class="delta delta-green">Node 0</span>
+              </div>
+              <div class="kpi-body">
+                <div>
+                  <strong class="kpi-val">{{ complianceScore }}%</strong>
+                  <div class="kpi-sub">
+                    待簽核 {{ overview.stats.pendingApprovals }} 件
+                  </div>
+                </div>
+                <svg viewBox="0 0 64 42" class="mini-arc">
+                  <path
+                    d="M 8 36 A 24 24 0 0 1 56 36"
+                    fill="none"
+                    stroke="rgba(255,255,255,0.09)"
+                    stroke-width="5"
+                    stroke-linecap="round"
+                  />
+                  <path
+                    d="M 8 36 A 24 24 0 0 1 56 36"
+                    fill="none"
+                    stroke="#2dd47e"
+                    stroke-width="5"
+                    stroke-linecap="round"
+                    :stroke-dasharray="`${(complianceScore / 100) * 75.4} 75.4`"
+                  />
+                </svg>
+              </div>
+            </div>
 
-      <!-- Manual Precision IP Block Console -->
-      <section class="hud-card hud-blocker">
-        <div class="hud-section-head">
+            <!-- KPI 4: AI Live Tracking + amber waveform -->
+            <div class="kpi-box">
+              <div class="kpi-head">
+                <span>AI 實時追蹤分析</span>
+                <span class="delta delta-amber">{{ overview.dify.configured ? 'Dify LIVE' : 'LOCAL' }}</span>
+              </div>
+              <div class="kpi-body">
+                <div>
+                  <strong class="kpi-val">{{ monitorData.aiAnalyzedCount }}</strong>
+                  <div class="kpi-sub">Dify 連線研判 {{ monitorData.aiDifyCount }} 次</div>
+                </div>
+                <div class="wave-bars" aria-hidden="true">
+                  <span
+                    v-for="w in aiPulseBars"
+                    :key="w.idx"
+                    class="wave-col"
+                    :class="{ hot: w.active }"
+                    :style="{ height: `${w.h}%` }"
+                  ></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Main 2-Column Command Grid: Threat Map (Left) + AI Live Activity (Right) -->
+          <section class="command-grid">
+            <!-- LEFT: Threat Map + Top Attack Locations -->
+            <div class="panel map-panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Threat Map · 全球攻擊點實時地圖</h2>
+                  <p class="muted small">
+                    即時 GeoIP 定位（紅光熱點 → 香港源站節點） · 僅標記可驗證公網座標，不偽造虛假位置
+                  </p>
+                </div>
+                <div class="map-meta">
+                  <span class="chip-dark">已定位 {{ projectedMap.points.length }} 熱點</span>
+                  <button class="ghost-sm" @click="switchView('incidents')">管理封鎖 ↗</button>
+                </div>
+              </div>
+
+              <!-- World Map SVG -->
+              <div class="world-map-wrap">
+                <svg
+                  viewBox="0 0 800 380"
+                  class="world-map-svg"
+                  role="img"
+                  aria-label="全球攻擊點實時地圖"
+                  @mouseleave="hoveredMapPoint = null"
+                >
+                  <defs>
+                    <pattern id="mapDots" width="6" height="6" patternUnits="userSpaceOnUse">
+                      <circle cx="2" cy="2" r="1.05" fill="#32343d" />
+                    </pattern>
+                    <radialGradient id="hotspotGrad" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stop-color="#ff5d3a" stop-opacity="0.92" />
+                      <stop offset="42%" stop-color="#e33e24" stop-opacity="0.45" />
+                      <stop offset="100%" stop-color="#e33e24" stop-opacity="0" />
+                    </radialGradient>
+                    <radialGradient id="serverGrad" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stop-color="#2dd47e" stop-opacity="0.95" />
+                      <stop offset="50%" stop-color="#2dd47e" stop-opacity="0.28" />
+                      <stop offset="100%" stop-color="#2dd47e" stop-opacity="0" />
+                    </radialGradient>
+                    <linearGradient id="arcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#ff5d3a" stop-opacity="0.85" />
+                      <stop offset="100%" stop-color="#2dd47e" stop-opacity="0.7" />
+                    </linearGradient>
+                  </defs>
+
+                  <!-- Subtle latitude/longitude graticule -->
+                  <g stroke="rgba(255,255,255,0.035)" stroke-width="1">
+                    <line x1="0" y1="95" x2="800" y2="95" />
+                    <line x1="0" y1="190" x2="800" y2="190" />
+                    <line x1="0" y1="285" x2="800" y2="285" />
+                    <line x1="200" y1="0" x2="200" y2="380" />
+                    <line x1="400" y1="0" x2="400" y2="380" />
+                    <line x1="600" y1="0" x2="600" y2="380" />
+                  </g>
+
+                  <!-- Dotted World Continent Silhouettes (Equirectangular 800x380) -->
+                  <g fill="url(#mapDots)" stroke="rgba(255,255,255,0.07)" stroke-width="0.7">
+                    <!-- North America -->
+                    <path d="M 48,60 L 96,42 L 175,38 L 245,45 L 278,68 L 258,96 L 236,115 L 210,136 L 196,158 L 178,166 L 154,154 L 138,130 L 116,114 L 84,92 Z" />
+                    <!-- Greenland -->
+                    <path d="M 272,22 L 332,20 L 348,44 L 312,62 L 284,52 Z" />
+                    <!-- South America -->
+                    <path d="M 224,174 L 268,176 L 306,204 L 326,232 L 308,274 L 276,322 L 254,328 L 244,282 L 232,232 L 216,198 Z" />
+                    <!-- Europe -->
+                    <path d="M 378,94 L 392,68 L 418,46 L 462,40 L 494,52 L 492,84 L 466,102 L 434,108 L 404,108 L 382,104 Z" />
+                    <!-- UK / Ireland -->
+                    <path d="M 380,68 L 394,64 L 398,80 L 384,84 Z" />
+                    <!-- Africa -->
+                    <path d="M 366,126 L 416,116 L 468,124 L 504,152 L 516,178 L 494,228 L 462,276 L 436,278 L 416,236 L 396,198 L 364,172 Z" />
+                    <!-- Asia -->
+                    <path d="M 494,50 L 584,36 L 692,42 L 758,56 L 746,84 L 716,106 L 698,136 L 664,162 L 626,184 L 586,178 L 552,162 L 520,148 L 492,126 L 484,92 Z" />
+                    <!-- Japan -->
+                    <path d="M 702,102 L 718,96 L 722,120 L 706,126 Z" />
+                    <!-- Maritime SE Asia -->
+                    <path d="M 622,194 L 664,196 L 698,208 L 656,214 L 620,206 Z" />
+                    <!-- Australia -->
+                    <path d="M 654,230 L 708,218 L 748,236 L 752,276 L 722,294 L 678,284 L 654,262 Z" />
+                    <!-- New Zealand -->
+                    <path d="M 768,284 L 780,296 L 770,312 L 760,300 Z" />
+                  </g>
+
+                  <!-- Animated attack arcs from hotspots to Hong Kong origin server -->
+                  <g fill="none">
+                    <path
+                      v-for="pt in projectedMap.points"
+                      :key="`arc-${pt.id}`"
+                      :d="pt.arcPath"
+                      stroke="url(#arcGrad)"
+                      stroke-width="1.35"
+                      stroke-dasharray="5 5"
+                      class="attack-arc"
+                    />
+                  </g>
+
+                  <!-- Protected Origin Server Node (Hong Kong) -->
+                  <g :transform="`translate(${projectedMap.server.x}, ${projectedMap.server.y})`">
+                    <circle r="18" fill="url(#serverGrad)" />
+                    <circle r="4.5" fill="#2dd47e" stroke="#09090b" stroke-width="1.4" />
+                    <text y="-11" text-anchor="middle" fill="#6ee7a8" font-size="9" font-family="Consolas, monospace">
+                      HK ORIGIN
+                    </text>
+                  </g>
+
+                  <!-- Pulsing Concentric Ember Hotspots -->
+                  <g
+                    v-for="pt in projectedMap.points"
+                    :key="pt.id"
+                    :transform="`translate(${pt.x}, ${pt.y})`"
+                    style="cursor: pointer;"
+                    @mouseenter="hoveredMapPoint = pt"
+                  >
+                    <circle :r="pt.r * 1.45" fill="url(#hotspotGrad)" class="hotspot-pulse" />
+                    <circle
+                      :r="pt.r * 0.72"
+                      fill="none"
+                      stroke="rgba(255, 93, 58, 0.55)"
+                      stroke-width="1"
+                    />
+                    <circle
+                      :r="Math.max(4, pt.r * 0.28)"
+                      fill="#ff5d3a"
+                      stroke="#ffd2c7"
+                      stroke-width="1"
+                    />
+                  </g>
+                </svg>
+
+                <!-- Floating Map Tooltip / Empty Overlay -->
+                <div v-if="hoveredMapPoint" class="map-tooltip">
+                  <div class="row-between">
+                    <strong>{{ hoveredMapPoint.label }}</strong>
+                    <span class="pill-ember">{{ hoveredMapPoint.count }} 次</span>
+                  </div>
+                  <div class="small muted mono">
+                    IP: {{ hoveredMapPoint.ips.slice(0, 3).join(', ') }}
+                    <span v-if="hoveredMapPoint.ips.length > 3"> +{{ hoveredMapPoint.ips.length - 3 }}</span>
+                  </div>
+                  <div v-if="hoveredMapPoint.isp" class="small muted">ISP: {{ hoveredMapPoint.isp }}</div>
+                </div>
+                <div v-else-if="projectedMap.points.length === 0" class="map-empty-hint">
+                  尚無公網攻擊點定位資料（真實攻擊或手動封鎖公網 IP 後，將自動在地圖標記紅光熱點）
+                </div>
+              </div>
+
+              <!-- Bottom Region Bars (exact CY·FOCUS layout: count | ember bar | City, Country) -->
+              <div class="region-bars">
+                <div v-if="projectedMap.topLocations.length === 0" class="muted small">
+                  等待真實公網事件或封鎖紀錄進入...
+                </div>
+                <div v-for="loc in projectedMap.topLocations" :key="loc.label" class="region-row">
+                  <div class="region-top">
+                    <span class="mono region-count">{{ loc.count }}</span>
+                    <span class="region-name">{{ loc.label }}</span>
+                  </div>
+                  <div class="region-track">
+                    <div class="region-fill" :style="{ width: `${loc.barPct}%` }"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel-foot">
+                <span class="muted small">
+                  點擊左側「手動封鎖 IP」可立即封鎖 1 小時或永久同步全站 Nginx
+                </span>
+                <button class="btn-outline" @click="switchView('reports')">Full Report ↗</button>
+              </div>
+            </div>
+
+            <!-- RIGHT: AI 實時追蹤 Live Activity Feed -->
+            <div class="panel activity-panel">
+              <div class="panel-head">
+                <div>
+                  <h2>AI 實時追蹤 · Live Activity</h2>
+                  <p class="muted small">點擊任意事件查看 Dify AI 完整研判與一鍵封鎖</p>
+                </div>
+                <button class="ghost-sm" @click="switchView('ai-trace')">完整追蹤 ↗</button>
+              </div>
+
+              <div class="activity-list">
+                <p v-if="monitorData.liveFeed.length === 0" class="muted small">
+                  目前檢視範圍內尚無實時事件。
+                </p>
+                <div
+                  v-for="ev in monitorData.liveFeed.slice(0, 11)"
+                  :key="ev.id"
+                  class="activity-item"
+                  :class="{ selected: selectedTraceEvent?.id === ev.id }"
+                  @click="selectedTraceEvent = ev"
+                >
+                  <div class="act-ico" :class="`ico-${String(ev.severity || 'LOW').toLowerCase()}`">
+                    {{ ev.decision === 'DENY' ? '!' : ev.decision === 'ASK' ? '◎' : '✓' }}
+                  </div>
+                  <div class="act-content">
+                    <div class="act-title-row">
+                      <strong class="act-title">{{ ev.category }}</strong>
+                      <span v-if="ev.isBlocked" class="mini-tag tag-red">
+                        {{ ev.permanent ? '永久封鎖' : '已暫封' }}
+                      </span>
+                      <span v-else-if="ev.isTest" class="mini-tag tag-muted">TEST</span>
+                    </div>
+                    <div class="act-meta">
+                      <code class="mono">{{ ev.ip }}</code>
+                      <span v-if="ev.geoLabel"> · {{ ev.geoLabel }}</span>
+                      <span> · {{ formatRelativeTime(ev.timestamp) }}</span>
+                    </div>
+                    <div v-if="ev.aiAnalysis?.aiSummaryZh" class="act-ai-snippet">
+                      AI：{{ ev.aiAnalysis.aiSummaryZh }}
+                    </div>
+                  </div>
+                  <span class="act-arrow">↗</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Selected AI Trace Inspector Drawer (inline expandable when an activity row is clicked) -->
+          <section v-if="selectedTraceEvent" class="panel trace-drawer">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember">AI LIVE TRACE INSPECTOR · 實時追蹤詳情</div>
+                <h2>
+                  {{ selectedTraceEvent.category }} —
+                  <code class="mono">{{ selectedTraceEvent.ip }}</code>
+                  <span v-if="selectedTraceEvent.geoLabel" class="muted small">
+                    ({{ selectedTraceEvent.geoLabel }})
+                  </span>
+                </h2>
+              </div>
+              <div class="row-actions">
+                <button
+                  v-if="!selectedTraceEvent.isBlocked"
+                  class="btn-ember nowrap-btn"
+                  :disabled="manualBusy"
+                  @click="submitManualBlock({ ip: selectedTraceEvent.ip, duration: '60', reasonZh: `AI 實時追蹤封鎖 1 小時（${selectedTraceEvent.category}）` })"
+                >
+                  封 1 小時
+                </button>
+                <button
+                  v-if="!selectedTraceEvent.permanent"
+                  class="btn-danger nowrap-btn"
+                  :disabled="manualBusy"
+                  @click="submitManualBlock({ ip: selectedTraceEvent.ip, duration: 'permanent', reasonZh: `AI 實時追蹤永久封鎖（${selectedTraceEvent.category}）` })"
+                >
+                  ♾️ 永久封鎖
+                </button>
+                <button
+                  v-if="selectedTraceEvent.isBlocked"
+                  class="btn-outline nowrap-btn"
+                  :disabled="busy"
+                  @click="unblockIp(selectedTraceEvent.ip)"
+                >
+                  一鍵解封
+                </button>
+                <button class="ghost-sm" @click="selectedTraceEvent = null">✕</button>
+              </div>
+            </div>
+
+            <div class="trace-grid">
+              <div class="trace-col">
+                <div class="trace-label">請求特徵 &amp; 來源情報</div>
+                <p class="small">
+                  <strong>路徑：</strong><code>{{ selectedTraceEvent.method }} {{ selectedTraceEvent.path }}</code><br />
+                  <strong>時間：</strong>{{ formatLocalTime(selectedTraceEvent.timestamp) }}<br />
+                  <strong>判定：</strong>{{ selectedTraceEvent.decision }} · {{ selectedTraceEvent.hybridAction }} ({{ selectedTraceEvent.severity }})<br />
+                  <span v-if="selectedTraceEvent.isp"><strong>ISP：</strong>{{ selectedTraceEvent.isp }}<br /></span>
+                  <span v-if="selectedTraceEvent.payload"><strong>Payload：</strong><code>{{ selectedTraceEvent.payload }}</code></span>
+                </p>
+              </div>
+              <div class="trace-col">
+                <div class="trace-label">Dify AI 威脅研判（{{ selectedTraceEvent.aiAnalysis?.provider || 'layer-1' }}）</div>
+                <p class="small pre-line">{{ selectedTraceEvent.aiAnalysis?.aiSummaryZh || selectedTraceEvent.reasonZh }}</p>
+                <p v-if="selectedTraceEvent.aiAnalysis?.remediationZh" class="small muted">
+                  <strong>建議修補：</strong>{{ selectedTraceEvent.aiAnalysis.remediationZh }}
+                </p>
+              </div>
+              <div class="trace-col" v-if="selectedTraceEvent.triTransparent">
+                <div class="trace-label">光之協定三重透明（Self / Partner / Environment）</div>
+                <p class="small muted"><strong>Self：</strong>{{ selectedTraceEvent.triTransparent.self }}</p>
+                <p class="small muted"><strong>Partner：</strong>{{ selectedTraceEvent.triTransparent.partner }}</p>
+                <p class="small muted"><strong>Environment：</strong>{{ selectedTraceEvent.triTransparent.environment }}</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Bottom Full-Width 24h Attack Pulse Waveform -->
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>24 小時攻擊脈衝趨勢</h2>
+                <p class="muted small">紅線：威脅攔截與待簽核 ｜ 綠線：總檢核流量</p>
+              </div>
+              <div v-if="hoveredPoint" class="mono readout-pill">
+                <span>{{ hoveredPoint.label }}</span>
+                <span class="txt-ember">威脅 {{ hoveredPoint.threats }}</span>
+                <span class="txt-amber">攔截 {{ hoveredPoint.blocked }}</span>
+                <span class="txt-green">總計 {{ hoveredPoint.total }}</span>
+              </div>
+            </div>
+
+            <div class="wave-svg-wrap">
+              <svg
+                :viewBox="`0 0 ${chartGeom.w} ${chartGeom.h}`"
+                class="wave-svg"
+                @mouseleave="hoveredBucketIdx = null"
+              >
+                <defs>
+                  <linearGradient id="emberWaveGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#ff5d3a" stop-opacity="0.45" />
+                    <stop offset="100%" stop-color="#ff5d3a" stop-opacity="0.01" />
+                  </linearGradient>
+                </defs>
+                <g v-for="t in chartGeom.yTicks" :key="t.y">
+                  <line
+                    :x1="chartGeom.padL"
+                    :y1="t.y"
+                    :x2="chartGeom.w - 14"
+                    :y2="t.y"
+                    stroke="rgba(255,255,255,0.06)"
+                    stroke-dasharray="4 4"
+                  />
+                  <text :x="chartGeom.padL - 8" :y="t.y + 4" text-anchor="end" fill="#6f7380" font-size="10" font-family="Consolas, monospace">
+                    {{ t.val }}
+                  </text>
+                </g>
+                <path v-if="chartGeom.threatArea" :d="chartGeom.threatArea" fill="url(#emberWaveGrad)" />
+                <path v-if="chartGeom.totalLine" :d="chartGeom.totalLine" fill="none" stroke="#2dd47e" stroke-width="1.6" stroke-opacity="0.7" />
+                <path v-if="chartGeom.threatLine" :d="chartGeom.threatLine" fill="none" stroke="#ff5d3a" stroke-width="2.4" />
+                <g v-for="pt in chartGeom.points" :key="pt.idx">
+                  <circle
+                    :cx="pt.x"
+                    :cy="pt.yThreat"
+                    :r="hoveredPoint?.idx === pt.idx ? 4.8 : pt.threats > 0 ? 3 : 1.8"
+                    :fill="pt.threats > 0 ? '#ff5d3a' : '#565a68'"
+                  />
+                  <text
+                    v-if="pt.idx % 3 === 0 || pt.idx === chartGeom.points.length - 1"
+                    :x="pt.x"
+                    :y="chartGeom.h - 6"
+                    text-anchor="middle"
+                    fill="#6f7380"
+                    font-size="10"
+                    font-family="Consolas, monospace"
+                  >
+                    {{ pt.label }}
+                  </text>
+                  <rect
+                    :x="pt.x - 16"
+                    y="0"
+                    width="32"
+                    :height="chartGeom.h"
+                    fill="transparent"
+                    style="cursor: crosshair;"
+                    @mouseenter="hoveredBucketIdx = pt.idx"
+                  />
+                </g>
+              </svg>
+            </div>
+          </section>
+        </template>
+
+        <!-- ================= VIEW 2: AI LIVE TRACKING & SIMULATOR ================= -->
+        <template v-else-if="activeView === 'ai-trace'">
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember">AI LIVE TRACKER · 高危來源與 Dify AI 實時追蹤</div>
+                <h2>即時攻擊來源一鍵處置（1 小時 / 永久封鎖）</h2>
+              </div>
+              <span class="chip-dark">
+                AI 引擎：{{ overview.dify.configured ? `Dify (${overview.dify.mode})` : '本機規則降級模式' }}
+              </span>
+            </div>
+
+            <p v-if="monitorData.topAttackers.length === 0" class="muted small">
+              目前檢視範圍內尚無高危攻擊來源 IP。
+            </p>
+            <div v-else class="list-rows">
+              <div v-for="att in monitorData.topAttackers" :key="att.ip" class="list-row">
+                <div class="row-main">
+                  <div class="row-badges">
+                    <strong class="mono ip-bright">{{ att.ip }}</strong>
+                    <span class="chip-dark">{{ att.geoLabel }}</span>
+                    <span class="mini-tag" :class="att.highestSeverity === 'CRITICAL' ? 'tag-red' : 'tag-amber'">
+                      {{ att.highestSeverity }} · {{ att.count }} 次
+                    </span>
+                    <span v-if="att.isBlocked" class="mini-tag" :class="att.permanent ? 'tag-red' : 'tag-green'">
+                      {{ att.permanent ? '♾️ 已永久封鎖' : formatRemaining(att.expiresAtMs) }}
+                    </span>
+                  </div>
+                  <div class="small muted">
+                    {{ att.latestCategory }} · <code>{{ att.latestPath }}</code> · {{ formatLocalTime(att.lastSeen) }}
+                    <span v-if="att.isp"> · {{ att.isp }}</span>
+                  </div>
+                </div>
+                <div class="row-actions">
+                  <button
+                    v-if="!att.isBlocked"
+                    class="btn-ember nowrap-btn"
+                    :disabled="manualBusy"
+                    @click="submitManualBlock({ ip: att.ip, duration: '60', reasonZh: `AI 追蹤封鎖 1 小時（${att.latestCategory}）` })"
+                  >
+                    封 1 小時
+                  </button>
+                  <button
+                    v-if="!att.permanent"
+                    class="btn-danger nowrap-btn"
+                    :disabled="manualBusy"
+                    @click="submitManualBlock({ ip: att.ip, duration: 'permanent', reasonZh: `AI 追蹤永久封鎖（${att.latestCategory}）` })"
+                  >
+                    ♾️ 永久封鎖
+                  </button>
+                  <button v-if="att.isBlocked" class="btn-outline nowrap-btn" :disabled="busy" @click="unblockIp(att.ip)">
+                    一鍵解封
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Interactive Threat / AI Inspector Simulator -->
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>即時流量／AI 威脅檢核模擬器</h2>
+                <p class="muted small">Layer 1 硬邊界規則 → Layer 2 Dify AI 研判 → Layer 3 光之協定混合處置</p>
+              </div>
+            </div>
+
+            <div class="preset-row">
+              <button v-for="p in presets" :key="p.label" class="ghost-sm" @click="applyPreset(p)">
+                {{ p.label }}
+              </button>
+            </div>
+
+            <div class="form-grid">
+              <label class="field"><span>來源 IP</span><input v-model="form.ip" class="input" /></label>
+              <label class="field">
+                <span>Method</span>
+                <select v-model="form.method" class="input">
+                  <option>GET</option>
+                  <option>POST</option>
+                  <option>PUT</option>
+                  <option>DELETE</option>
+                </select>
+              </label>
+              <label class="field span2"><span>請求路徑 Path</span><input v-model="form.path" class="input" /></label>
+              <label class="field"><span>User-Agent</span><input v-model="form.userAgent" class="input" /></label>
+              <label class="field span3"><span>請求載荷 / AI 對話內容 Payload</span><input v-model="form.payload" class="input" /></label>
+            </div>
+
+            <div class="row-actions" style="margin-top: 12px; align-items: center;">
+              <button class="btn-ember nowrap-btn" :disabled="busy" @click="runInspect">
+                {{ busy ? 'AI 分析中...' : '送入 Light Shield + Dify AI 檢核' }}
+              </button>
+              <label class="check-label">
+                <input v-model="form.isTest" type="checkbox" />
+                標記為模擬演練（<code>[TEST]</code>，不寫入 Nginx 正式封鎖）
+              </label>
+            </div>
+
+            <div v-if="inspectResult" class="inspect-card">
+              <div class="row-badges" style="margin-bottom: 8px;">
+                <span
+                  class="mini-tag"
+                  :class="inspectResult.record.decision === 'ALLOW' ? 'tag-green' : inspectResult.record.decision === 'ASK' ? 'tag-amber' : 'tag-red'"
+                >
+                  {{ inspectResult.record.decision }} · {{ inspectResult.record.hybridAction }} ({{ inspectResult.record.severity }})
+                </span>
+                <span class="small muted">AI 引擎：{{ inspectResult.record.aiAnalysis.provider }}</span>
+              </div>
+              <p class="small pre-line"><strong>AI 研判：</strong>{{ inspectResult.record.aiAnalysis.aiSummaryZh }}</p>
+              <p v-if="inspectResult.record.aiAnalysis.remediationZh" class="small muted">
+                <strong>建議修補：</strong>{{ inspectResult.record.aiAnalysis.remediationZh }}
+              </p>
+            </div>
+          </section>
+        </template>
+
+        <!-- ================= VIEW 3: INCIDENTS, MANUAL BLOCKER & NODE 0 APPROVALS ================= -->
+        <template v-else-if="activeView === 'incidents'">
+          <!-- Precision Manual IP Blocker -->
+          <section class="panel panel-ember">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember">MANUAL PRECISION BLOCK · 手動封鎖控制台</div>
+                <h2>手動封鎖 IP（1 小時 / 6 小時 / 24 小時 / 7 天 / ♾️ 永久封鎖）</h2>
+              </div>
+              <span class="mini-tag tag-green">管理白名單防鎖死保護中</span>
+            </div>
+
+            <div class="blocker-grid">
+              <label class="field">
+                <span>目標 IP 位址（IPv4 / IPv6）</span>
+                <input
+                  v-model="manualBlockForm.ip"
+                  placeholder="例如 202.64.95.186"
+                  class="input"
+                  @keyup.enter="submitManualBlock()"
+                />
+              </label>
+
+              <div class="field">
+                <span>選擇封鎖時長</span>
+                <div class="dur-row">
+                  <button
+                    v-for="opt in manualDurationPresets"
+                    :key="opt.key"
+                    type="button"
+                    class="dur-btn"
+                    :class="{ active: manualBlockForm.duration === opt.key, perm: opt.key === 'permanent' }"
+                    @click="manualBlockForm.duration = opt.key"
+                  >
+                    <span class="mono">{{ opt.badge }}</span>
+                    <span>{{ opt.label }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <label class="field">
+                <span>封鎖備註（選填）</span>
+                <input
+                  v-model="manualBlockForm.reasonZh"
+                  placeholder="例如：持續掃描後台"
+                  class="input"
+                  @keyup.enter="submitManualBlock()"
+                />
+              </label>
+
+              <button
+                class="nowrap-btn"
+                :class="manualBlockForm.duration === 'permanent' ? 'btn-danger' : 'btn-ember'"
+                :disabled="manualBusy"
+                @click="submitManualBlock()"
+              >
+                {{
+                  manualBusy
+                    ? '封鎖中...'
+                    : manualBlockForm.duration === 'permanent'
+                      ? '♾️ 立即永久封鎖'
+                      : `🔒 封鎖 ${manualDurationPresets.find((p) => p.key === manualBlockForm.duration)?.label}`
+                }}
+              </button>
+            </div>
+          </section>
+
+          <section class="two-col">
+            <!-- Active Blocklist -->
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>生效中封鎖名單（{{ overview.tempBlocks.length }}）</h2>
+                  <p class="muted small">
+                    白名單：<code>{{ overview.allowlist.join(', ') }}</code> · Nginx 生效 {{ overview.nginxSync?.activeProdCount ?? 0 }} IP
+                  </p>
+                </div>
+                <div class="seg-group">
+                  <button class="seg-btn" :class="{ active: activeBlockFilter === 'all' }" @click="activeBlockFilter = 'all'">
+                    全部 ({{ overview.tempBlocks.length }})
+                  </button>
+                  <button class="seg-btn" :class="{ active: activeBlockFilter === 'manual' }" @click="activeBlockFilter = 'manual'">
+                    手動 ({{ manualBlocksCount }})
+                  </button>
+                  <button class="seg-btn" :class="{ active: activeBlockFilter === 'permanent' }" @click="activeBlockFilter = 'permanent'">
+                    永久 ({{ overview.stats.permanentBlocks || 0 }})
+                  </button>
+                </div>
+              </div>
+
+              <p v-if="filteredBlocks.length === 0" class="muted small">目前沒有符合條件的封鎖中 IP。</p>
+              <div v-else class="list-rows">
+                <div v-for="blk in filteredBlocks" :key="blk.ip" class="list-row">
+                  <div class="row-main">
+                    <div class="row-badges">
+                      <strong class="mono ip-bright">{{ blk.ip }}</strong>
+                      <span v-if="blk.geoLabel" class="chip-dark">{{ blk.geoLabel }}</span>
+                      <span v-if="blk.actor === 'node0-manual'" class="mini-tag tag-amber">手動</span>
+                      <span class="mini-tag" :class="blk.isTest ? 'tag-muted' : 'tag-red'">
+                        {{ blk.isTest ? 'TEST' : 'PROD Nginx' }}
+                      </span>
+                      <span class="mini-tag" :class="blk.permanent ? 'tag-red' : 'tag-amber'">
+                        {{ formatRemaining(blk.expiresAtMs, blk.permanent) }}
+                      </span>
+                    </div>
+                    <div class="small muted">
+                      {{ blk.reasonZh }} · {{ blk.actor }} ·
+                      <template v-if="blk.permanent">永不過期</template>
+                      <template v-else>到期：{{ formatLocalTime(blk.expiresAt) }}</template>
+                    </div>
+                  </div>
+                  <div class="row-actions">
+                    <button
+                      v-if="!blk.permanent && !blk.isTest"
+                      class="btn-danger nowrap-btn"
+                      :disabled="manualBusy"
+                      @click="submitManualBlock({ ip: blk.ip, duration: 'permanent', reasonZh: blk.reasonZh || '升級永久封鎖' })"
+                    >
+                      ♾️ 永久
+                    </button>
+                    <button class="btn-outline nowrap-btn" :disabled="busy" @click="unblockIp(blk.ip)">
+                      一鍵解封
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="overview.blockHistory?.length" class="sub-section">
+                <h3>近期已到期／已解封紀錄</h3>
+                <div v-for="(hist, idx) in overview.blockHistory.slice(0, 8)" :key="`${hist.ip}-${hist.endedAt}-${idx}`" class="hist-row">
+                  <div class="row-main">
+                    <code class="mono">{{ hist.ip }}</code>
+                    <span class="mini-tag" :class="hist.endReason === 'MANUAL_UNBLOCK' ? 'tag-green' : 'tag-muted'" style="margin-left: 6px;">
+                      {{ hist.endReason === 'MANUAL_UNBLOCK' ? '0 號節點解封' : '到期解除' }}
+                    </span>
+                    <div class="small muted">{{ hist.reasonZh }}</div>
+                  </div>
+                  <span class="small muted nowrap-btn">{{ formatLocalTime(hist.endedAt) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Node 0 Approval Queue -->
+            <div class="panel">
+              <div class="panel-head">
+                <h2>待 0 號節點簽核佇列（{{ pendingApprovals.length }}）</h2>
+              </div>
+              <p v-if="pendingApprovals.length === 0" class="muted small">
+                目前沒有待簽核事件。可疑事件（AI 提示注入、後台掃描、SSH 爆破）會出現在此等候人類主權裁決。
+              </p>
+              <div v-for="item in pendingApprovals" :key="item.id" class="approval-box">
+                <div class="row-between">
+                  <code class="mono">{{ item.ip }} · {{ item.method }} {{ item.path }}</code>
+                  <span class="mini-tag tag-amber">{{ item.severity }}</span>
+                </div>
+                <p class="small pre-line">{{ item.aiAnalysis?.aiSummaryZh || item.reasonZh }}</p>
+                <div class="row-actions" style="align-items: center;">
+                  <select v-model.number="approveMinutes" class="input compact-select">
+                    <option v-for="opt in durationChoices" :key="opt.minutes" :value="opt.minutes">
+                      {{ opt.minutes === -1 ? '♾️ 永久封鎖' : `暫封 ${opt.label}` }}
+                    </option>
+                  </select>
+                  <button class="btn-ember nowrap-btn" :disabled="busy" @click="handleApproval(item.id, 'APPROVE')">
+                    {{ approveMinutes === -1 ? '核准永久封鎖' : `核准暫封` }}
+                  </button>
+                  <button class="btn-outline nowrap-btn" :disabled="busy" @click="handleApproval(item.id, 'DISMISS')">
+                    忽略誤報
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </template>
+
+        <!-- ================= VIEW 4: DAILY DUAL REPORTS ================= -->
+        <template v-else-if="activeView === 'reports'">
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>每日雙報告中心（防護報告 + 光之協定報告）</h2>
+                <p class="muted small">嚴格區分真實流量 PROD 與模擬演練 [TEST]</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn-ember nowrap-btn" :disabled="reportBusy" @click="generateReports">
+                  {{ reportBusy ? '產出中...' : '立即產出今日雙報告' }}
+                </button>
+                <button v-if="latestReportData?.report" class="btn-outline nowrap-btn" @click="downloadMarkdown(activeReportTab)">
+                  下載 .md
+                </button>
+              </div>
+            </div>
+
+            <div v-if="latestReportData?.report">
+              <div class="seg-group" style="margin-bottom: 12px;">
+                <button class="seg-btn" :class="{ active: activeReportTab === 'defense' }" @click="activeReportTab = 'defense'">
+                  每日伺服器防護報告 ({{ latestReportData.report.date }})
+                </button>
+                <button class="seg-btn" :class="{ active: activeReportTab === 'protocol' }" @click="activeReportTab = 'protocol'">
+                  每日光之協定報告 ({{ latestReportData.report.date }})
+                </button>
+              </div>
+              <pre class="report-pre">{{
+                activeReportTab === 'defense'
+                  ? latestReportData.report.defenseMarkdown
+                  : latestReportData.report.lightProtocolMarkdown
+              }}</pre>
+            </div>
+            <p v-else class="muted small">尚未產出今日報告，請點擊右上角「立即產出今日雙報告」。</p>
+          </section>
+        </template>
+
+        <!-- ================= VIEW 5: SHA-256 AUDIT VAULT ================= -->
+        <template v-else-if="activeView === 'vault'">
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>SHA-256 防竄改審計鏈（最新 40 筆）</h2>
+                <p class="muted small">{{ overview.auditIntegrity.message }}</p>
+              </div>
+              <span class="mini-tag" :class="overview.auditIntegrity.valid ? 'tag-green' : 'tag-red'">
+                {{ overview.auditIntegrity.valid ? 'HASH CHAIN VALID' : 'TAMPERED' }}
+              </span>
+            </div>
+
+            <div class="list-rows">
+              <div v-for="log in overview.recentAudit" :key="log.entry_hash" class="list-row">
+                <div class="row-main">
+                  <div class="row-badges">
+                    <span class="mini-tag" :class="log.decision === 'DENY' ? 'tag-red' : log.decision === 'ASK' ? 'tag-amber' : 'tag-green'">
+                      {{ log.decision }}
+                    </span>
+                    <code class="mono">{{ log.action }}</code>
+                    <span class="small muted">→ {{ log.outcome }}</span>
+                  </div>
+                  <div class="small muted mono">hash: {{ String(log.entry_hash || '').slice(0, 20) }}...</div>
+                </div>
+                <span class="small muted nowrap-btn">{{ formatLocalTime(log.timestamp) }}</span>
+              </div>
+            </div>
+          </section>
+        </template>
+      </main>
+    </div>
+
+    <!-- Quick Manual IP Block Modal (from Sidebar "+ 手動封鎖 IP") -->
+    <div v-if="showQuickBlockModal" class="modal-backdrop" @click.self="showQuickBlockModal = false">
+      <div class="modal-box">
+        <div class="panel-head">
           <div>
-            <div class="hud-kicker">NODE 0 MANUAL OVERRIDE · 精準手動封鎖控制台</div>
-            <h2>手動封鎖指定 IP（立即同步至全站 Nginx）</h2>
+            <div class="kicker-ember">NODE 0 QUICK BLOCK</div>
+            <h2>手動封鎖 IP（立即寫入 Nginx 全站封鎖）</h2>
           </div>
-          <span class="badge ok">白名單防鎖死保護中</span>
+          <button class="ghost-sm" @click="showQuickBlockModal = false">✕</button>
         </div>
 
-        <div class="blocker-grid">
-          <label class="hud-field">
+        <div class="modal-fields">
+          <label class="field">
             <span>目標 IP 位址（IPv4 / IPv6）</span>
             <input
               v-model="manualBlockForm.ip"
-              placeholder="例如 203.0.113.88"
-              class="hud-input"
+              placeholder="例如 202.64.95.186"
+              class="input"
+              autofocus
               @keyup.enter="submitManualBlock()"
             />
           </label>
 
-          <div class="hud-field">
-            <span>選擇封鎖時長</span>
-            <div class="duration-pills">
+          <div class="field">
+            <span>選擇封鎖時長（支援 1 小時 / 永久封鎖）</span>
+            <div class="dur-row">
               <button
                 v-for="opt in manualDurationPresets"
                 :key="opt.key"
                 type="button"
-                class="dur-pill"
-                :class="{
-                  active: manualBlockForm.duration === opt.key,
-                  'dur-perm': opt.key === 'permanent'
-                }"
+                class="dur-btn"
+                :class="{ active: manualBlockForm.duration === opt.key, perm: opt.key === 'permanent' }"
                 @click="manualBlockForm.duration = opt.key"
               >
-                <span class="dur-code">{{ opt.badge }}</span>
+                <span class="mono">{{ opt.badge }}</span>
                 <span>{{ opt.label }}</span>
               </button>
             </div>
           </div>
 
-          <label class="hud-field">
+          <label class="field">
             <span>封鎖原因備註（選填）</span>
             <input
               v-model="manualBlockForm.reasonZh"
-              placeholder="例如：持續掃描後台 / 異常爬蟲"
-              class="hud-input"
+              placeholder="例如：高頻掃描 / 惡意探測"
+              class="input"
               @keyup.enter="submitManualBlock()"
             />
           </label>
-
-          <div class="blocker-submit-wrap">
-            <button
-              class="hud-action-btn"
-              :class="{ 'is-perm': manualBlockForm.duration === 'permanent' }"
-              :disabled="manualBusy"
-              @click="submitManualBlock()"
-            >
-              {{
-                manualBusy
-                  ? '封鎖寫入中...'
-                  : manualBlockForm.duration === 'permanent'
-                    ? '♾️ 立即永久封鎖 IP'
-                    : `🔒 立即封鎖（${manualDurationPresets.find((p) => p.key === manualBlockForm.duration)?.label}）`
-              }}
-            </button>
-          </div>
         </div>
 
-        <!-- Active Blocked IP List right inside the Manual Blocker HUD -->
-        <div class="hud-active-blocks">
-          <div class="hud-section-head" style="margin-bottom: 8px;">
-            <div class="block-head">
-              <strong style="color: #eef7ff; font-size: 0.92rem;">
-                生效中封鎖 IP 清單（共 {{ overview.tempBlocks.length }} 個 · 手動 {{ manualBlocksCount }} · 永久 {{ overview.stats.permanentBlocks || 0 }}）
-              </strong>
-            </div>
-            <div class="seg-group">
-              <button
-                class="seg-btn"
-                :class="{ active: activeBlockFilter === 'all' }"
-                @click="activeBlockFilter = 'all'"
-              >
-                全部 ({{ overview.tempBlocks.length }})
-              </button>
-              <button
-                class="seg-btn"
-                :class="{ active: activeBlockFilter === 'manual' }"
-                @click="activeBlockFilter = 'manual'"
-              >
-                手動封鎖 ({{ manualBlocksCount }})
-              </button>
-              <button
-                class="seg-btn"
-                :class="{ active: activeBlockFilter === 'permanent' }"
-                @click="activeBlockFilter = 'permanent'"
-              >
-                永久封鎖 ({{ overview.stats.permanentBlocks || 0 }})
-              </button>
-            </div>
-          </div>
-
-          <p v-if="filteredHudBlocks.length === 0" class="muted small" style="margin: 6px 0 0;">
-            目前此篩選條件下沒有封鎖中的 IP。
-          </p>
-          <div v-else class="attacker-list">
-            <div v-for="blk in filteredHudBlocks" :key="blk.ip" class="attacker-row">
-              <div class="attacker-info">
-                <div class="block-head">
-                  <strong class="mono ip-glow">{{ blk.ip }}</strong>
-                  <span v-if="blk.actor === 'node0-manual'" class="badge cyan-badge">手動封鎖</span>
-                  <span class="badge" :class="blk.isTest ? 'muted-badge' : 'bad'">
-                    {{ blk.isTest ? 'TEST（不寫入 Nginx）' : 'PROD（全站 Nginx 封鎖）' }}
-                  </span>
-                  <span class="badge" :class="blk.permanent ? 'perm-badge' : 'warn'">
-                    {{ formatRemaining(blk.expiresAtMs, blk.permanent) }}
-                  </span>
-                </div>
-                <div class="small muted">
-                  {{ blk.reasonZh }} · 操作者：{{ blk.actor }} ·
-                  <template v-if="blk.permanent">永不過期</template>
-                  <template v-else>到期：{{ formatLocalTime(blk.expiresAt) }}</template>
-                </div>
-              </div>
-              <div class="attacker-actions">
-                <button
-                  v-if="!blk.permanent && !blk.isTest"
-                  class="hud-btn hud-btn-danger nowrap-btn"
-                  :disabled="manualBusy"
-                  @click="submitManualBlock({ ip: blk.ip, duration: 'permanent', reasonZh: blk.reasonZh || '升級永久封鎖' })"
-                >
-                  ♾️ 升級永久
-                </button>
-                <button class="ghost nowrap-btn" :disabled="busy" @click="unblockIp(blk.ip)">
-                  一鍵解封
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 24h Live Wave Chart -->
-      <section class="hud-card hud-chart-panel">
-        <div class="hud-section-head">
-          <div>
-            <div class="hud-kicker">24-HOUR ATTACK WAVEFORM · 實時攻擊波紋圖</div>
-            <h2>過去 24 小時攻擊脈衝與流量趨勢</h2>
-          </div>
-          <div class="hud-hover-readout" v-if="hoveredPoint">
-            <span class="hud-readout-time">{{ hoveredPoint.label }}</span>
-            <span class="neon-crimson">威脅 {{ hoveredPoint.threats }}</span>
-            <span class="neon-gold">自動攔截 {{ hoveredPoint.blocked }}</span>
-            <span class="neon-cyan">總流量 {{ hoveredPoint.total }}</span>
-          </div>
-        </div>
-
-        <div class="svg-wrap">
-          <svg
-            :viewBox="`0 0 ${chartGeom.w} ${chartGeom.h}`"
-            class="hud-svg"
-            role="img"
-            aria-label="24小時即時攻擊趨勢圖"
-            @mouseleave="hoveredBucketIdx = null"
+        <div class="row-actions" style="justify-content: flex-end; margin-top: 16px;">
+          <button class="btn-outline" @click="showQuickBlockModal = false">取消</button>
+          <button
+            :class="manualBlockForm.duration === 'permanent' ? 'btn-danger' : 'btn-ember'"
+            :disabled="manualBusy"
+            @click="submitManualBlock()"
           >
-            <defs>
-              <linearGradient id="threatGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#ff4d6d" stop-opacity="0.52" />
-                <stop offset="100%" stop-color="#ff4d6d" stop-opacity="0.02" />
-              </linearGradient>
-              <filter id="neonGlow" x="-20%" y="-20%" width="140%" height="140%">
-                <feGaussianBlur stdDeviation="2.6" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-
-            <!-- Gridlines -->
-            <g v-for="t in chartGeom.yTicks" :key="t.y">
-              <line
-                :x1="chartGeom.padL"
-                :y1="t.y"
-                :x2="chartGeom.w - 16"
-                :y2="t.y"
-                stroke="rgba(56, 232, 255, 0.12)"
-                stroke-dasharray="4 4"
-              />
-              <text
-                :x="chartGeom.padL - 8"
-                :y="t.y + 4"
-                text-anchor="end"
-                fill="#7393b3"
-                font-size="10"
-                font-family="Consolas, monospace"
-              >
-                {{ t.val }}
-              </text>
-            </g>
-
-            <!-- Area fill -->
-            <path v-if="chartGeom.threatArea" :d="chartGeom.threatArea" fill="url(#threatGrad)" />
-
-            <!-- Total traffic cyan line -->
-            <path
-              v-if="chartGeom.totalLine"
-              :d="chartGeom.totalLine"
-              fill="none"
-              stroke="#38e8ff"
-              stroke-width="1.8"
-              stroke-opacity="0.8"
-            />
-
-            <!-- Threat crimson glowing line -->
-            <path
-              v-if="chartGeom.threatLine"
-              :d="chartGeom.threatLine"
-              fill="none"
-              stroke="#ff4d6d"
-              stroke-width="2.6"
-              filter="url(#neonGlow)"
-            />
-
-            <!-- Interactive nodes & x-axis labels -->
-            <g v-for="pt in chartGeom.points" :key="pt.idx">
-              <line
-                v-if="hoveredPoint && hoveredPoint.idx === pt.idx"
-                :x1="pt.x"
-                y1="14"
-                :x2="pt.x"
-                :y2="chartGeom.baseY"
-                stroke="rgba(56, 232, 255, 0.35)"
-                stroke-dasharray="3 3"
-              />
-              <circle
-                :cx="pt.x"
-                :cy="pt.yThreat"
-                :r="hoveredPoint && hoveredPoint.idx === pt.idx ? 5 : pt.threats > 0 ? 3.2 : 2"
-                :fill="pt.threats > 0 ? '#ff4d6d' : '#38e8ff'"
-              />
-              <text
-                v-if="pt.idx % 3 === 0 || pt.idx === chartGeom.points.length - 1"
-                :x="pt.x"
-                :y="chartGeom.h - 6"
-                text-anchor="middle"
-                fill="#7393b3"
-                font-size="10"
-                font-family="Consolas, monospace"
-              >
-                {{ pt.label }}
-              </text>
-              <rect
-                :x="pt.x - 16"
-                y="0"
-                width="32"
-                :height="chartGeom.h"
-                fill="transparent"
-                style="cursor: crosshair;"
-                @mouseenter="hoveredBucketIdx = pt.idx"
-              />
-            </g>
-          </svg>
+            {{
+              manualBusy
+                ? '封鎖中...'
+                : manualBlockForm.duration === 'permanent'
+                  ? '♾️ 立即永久封鎖 IP'
+                  : `🔒 立即封鎖（${manualDurationPresets.find((p) => p.key === manualBlockForm.duration)?.label}）`
+            }}
+          </button>
         </div>
-
-        <div class="chart-legend">
-          <span><i class="dot dot-crimson"></i> 威脅與異常攔截（AUTO_TEMP_BLOCK + QUEUE_FOR_NODE0）</span>
-          <span><i class="dot dot-cyan"></i> 總檢核事件量</span>
-        </div>
-      </section>
-
-      <!-- Severity Donut + Attack Vector Bars -->
-      <section class="two-col">
-        <div class="hud-card">
-          <div class="hud-kicker">SEVERITY MATRIX · 威脅嚴重度分佈</div>
-          <h2>風險等級雷達環</h2>
-          <div class="donut-layout">
-            <svg viewBox="0 0 160 160" class="donut-svg">
-              <circle
-                cx="80"
-                cy="80"
-                :r="donutSegments.radius"
-                fill="none"
-                stroke="rgba(56, 232, 255, 0.1)"
-                stroke-width="16"
-              />
-              <g transform="rotate(-90 80 80)">
-                <circle
-                  v-for="arc in donutSegments.arcs"
-                  :key="arc.key"
-                  cx="80"
-                  cy="80"
-                  :r="donutSegments.radius"
-                  fill="none"
-                  :stroke="arc.color"
-                  stroke-width="16"
-                  stroke-linecap="butt"
-                  :stroke-dasharray="arc.dasharray"
-                  :stroke-dashoffset="arc.dashoffset"
-                />
-              </g>
-              <text x="80" y="75" text-anchor="middle" fill="#e9f5ff" font-size="24" font-weight="700" font-family="Consolas, monospace">
-                {{ donutSegments.total }}
-              </text>
-              <text x="80" y="95" text-anchor="middle" fill="#7fa2c6" font-size="10">
-                EVENTS
-              </text>
-            </svg>
-
-            <div class="donut-legend">
-              <div v-for="arc in donutSegments.arcs" :key="arc.key" class="donut-legend-row">
-                <span class="legend-left">
-                  <i class="dot" :style="{ background: arc.color }"></i>
-                  {{ arc.label }}
-                </span>
-                <strong class="mono">{{ arc.count }} <span class="muted small">({{ arc.pct }}%)</span></strong>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="hud-card">
-          <div class="hud-kicker">ATTACK VECTORS · 攻擊向量排行</div>
-          <h2>實時威脅類型佔比</h2>
-          <p v-if="monitorData.categories.length === 0" class="muted">
-            目前檢視範圍內尚無攻擊向量紀錄。
-          </p>
-          <div v-else class="vector-list">
-            <div v-for="cat in monitorData.categories" :key="cat.category" class="vector-row">
-              <div class="row-between small">
-                <span>
-                  <strong>{{ cat.category }}</strong>
-                  <span class="badge mini-sev" :class="cat.severity === 'CRITICAL' ? 'bad' : cat.severity === 'HIGH' ? 'warn' : 'ok'">
-                    {{ cat.severity }}
-                  </span>
-                </span>
-                <span class="mono neon-cyan">{{ cat.count }} 次 ({{ cat.sharePct }}%)</span>
-              </div>
-              <div class="vector-track">
-                <div
-                  class="vector-fill"
-                  :class="cat.severity === 'CRITICAL' ? 'fill-crit' : cat.severity === 'HIGH' ? 'fill-high' : 'fill-cyan'"
-                  :style="{ width: `${Math.max(8, cat.sharePct)}%` }"
-                ></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Top Attackers + 1-Click 1h / Permanent Block -->
-      <section class="hud-card">
-        <div class="hud-section-head">
-          <div>
-            <div class="hud-kicker">HOSTILE SOURCES · 高危攻擊來源 IP 實時排行</div>
-            <h2>一鍵精準處置（封 1 小時 / 永久封鎖 / 解封）</h2>
-          </div>
-          <span class="small muted">點擊即可直接操作並同步至 Nginx 封鎖檔</span>
-        </div>
-
-        <p v-if="monitorData.topAttackers.length === 0" class="muted">
-          目前檢視範圍內尚無高危攻擊來源 IP。
-        </p>
-
-        <div v-else class="attacker-list">
-          <div v-for="att in monitorData.topAttackers" :key="att.ip" class="attacker-row">
-            <div class="attacker-info">
-              <div class="block-head">
-                <strong class="mono ip-glow">{{ att.ip }}</strong>
-                <span class="badge" :class="att.highestSeverity === 'CRITICAL' ? 'bad' : 'warn'">
-                  {{ att.highestSeverity }} · {{ att.count }} 次
-                </span>
-                <span class="badge" :class="att.isTestOnly ? 'muted-badge' : 'bad'">
-                  {{ att.isTestOnly ? 'TEST' : 'PROD' }}
-                </span>
-                <span v-if="att.isBlocked" class="badge" :class="att.permanent ? 'perm-badge' : 'ok'">
-                  {{ att.permanent ? '♾️ 已永久封鎖' : `封鎖中 · ${formatRemaining(att.expiresAtMs)}` }}
-                </span>
-              </div>
-              <div class="small muted">
-                {{ att.latestCategory }} · 最近路徑：<code>{{ att.latestPath }}</code> · {{ formatLocalTime(att.lastSeen) }}
-              </div>
-            </div>
-
-            <div class="attacker-actions">
-              <button
-                v-if="!att.isBlocked"
-                class="hud-btn hud-btn-cyan nowrap-btn"
-                :disabled="manualBusy"
-                @click="submitManualBlock({ ip: att.ip, duration: '60', reasonZh: `實時監控一鍵封鎖 1 小時（${att.latestCategory}）` })"
-              >
-                封 1 小時
-              </button>
-              <button
-                v-if="!att.permanent"
-                class="hud-btn hud-btn-danger nowrap-btn"
-                :disabled="manualBusy"
-                @click="submitManualBlock({ ip: att.ip, duration: 'permanent', reasonZh: `實時監控一鍵永久封鎖（${att.latestCategory}）` })"
-              >
-                ♾️ 永久封鎖
-              </button>
-              <button
-                v-if="att.isBlocked"
-                class="ghost nowrap-btn"
-                :disabled="busy"
-                @click="unblockIp(att.ip)"
-              >
-                一鍵解封
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Live Threat Telemetry Stream -->
-      <section class="hud-card">
-        <div class="hud-kicker">LIVE TELEMETRY STREAM · 實時事件電傳流（最新 24 筆）</div>
-        <h2>即時伺服器脈衝日誌</h2>
-        <div class="stream-terminal">
-          <div
-            v-for="ev in monitorData.liveFeed"
-            :key="ev.id"
-            class="stream-row"
-            :class="`sev-${String(ev.severity || 'LOW').toLowerCase()}`"
-          >
-            <span class="mono muted stream-time">{{ formatShortTime(ev.timestamp) }}</span>
-            <span class="badge" :class="ev.isTest ? 'muted-badge' : 'ok'">{{ ev.isTest ? 'TEST' : 'PROD' }}</span>
-            <code class="stream-ip">{{ ev.ip }}</code>
-            <span class="stream-path">{{ ev.method }} {{ ev.path }}</span>
-            <span class="badge" :class="ev.decision === 'DENY' ? 'bad' : ev.decision === 'ASK' ? 'warn' : 'ok'">
-              {{ ev.decision }} · {{ ev.category }}
-            </span>
-          </div>
-          <p v-if="monitorData.liveFeed.length === 0" class="muted small">目前尚無實時事件。</p>
-        </div>
-      </section>
-    </main>
+      </div>
+    </div>
   </div>
 </template>
 
 <style>
 :root {
-  --bg: #080d14;
-  --panel: #111a26;
-  --panel2: #0c131d;
-  --border: #223247;
-  --text: #e9eff7;
-  --muted: #8fa6c2;
-  --gold: #f5c451;
-  --cyan: #38e8ff;
-  --ok: #4fd18b;
-  --warn: #f5b942;
-  --bad: #ff4d6d;
+  --bg: #09090b;
+  --surface: rgba(19, 19, 23, 0.88);
+  --surface-2: rgba(25, 25, 31, 0.92);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text: #f1f2f6;
+  --muted: #8b8f9c;
+  --ember: #f0512c;
+  --ember-bright: #ff6640;
+  --green: #2dd47e;
+  --amber: #f5a623;
+  --danger: #e53950;
 }
+
 * { box-sizing: border-box; }
-body {
+html, body, #__nuxt {
   margin: 0;
-  background: radial-gradient(circle at 18% 0%, #101e33 0%, var(--bg) 48%, #05080d 100%);
-  color: var(--text);
-  font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
-  line-height: 1.55;
+  padding: 0;
+  width: 100%;
   min-height: 100vh;
+}
+body {
+  background:
+    radial-gradient(ellipse 68% 42% at 56% -6%, rgba(236, 70, 32, 0.28) 0%, rgba(122, 24, 14, 0.13) 42%, rgba(9, 9, 11, 0) 76%),
+    #09090b;
+  color: var(--text);
+  font-family: "Inter", "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
+  line-height: 1.5;
 }
 .mono {
   font-family: Consolas, "JetBrains Mono", monospace;
   font-variant-numeric: tabular-nums;
 }
-.topbar {
-  padding: 16px 26px;
-  border-bottom: 1px solid var(--border);
+code {
+  color: #ffb09c;
+  font-family: Consolas, monospace;
+}
+.muted { color: var(--muted); }
+.small { font-size: 0.81rem; }
+.pre-line { white-space: pre-line; }
+.nowrap-btn { white-space: nowrap; flex-shrink: 0; }
+
+/* ====== 100% FULLSCREEN APP SHELL ====== */
+.sec-app {
+  display: flex;
+  width: 100%;
+  min-height: 100vh;
+}
+
+/* Left Sidebar */
+.sidebar {
+  width: 248px;
+  flex-shrink: 0;
+  background: rgba(13, 13, 16, 0.94);
+  border-right: 1px solid var(--border);
+  padding: 20px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 4px 18px;
+}
+.brand-mark {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #ff6a42, #c92d14);
+  box-shadow: 0 0 14px rgba(240, 81, 44, 0.7);
+}
+.brand-name {
+  font-weight: 800;
+  font-size: 0.98rem;
+  letter-spacing: 0.12em;
+  color: #fff;
+}
+.brand-sub {
+  font-family: Consolas, monospace;
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.cta-block {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: linear-gradient(135deg, #f0512c, #d93c1e);
+  color: #fff;
+  border: none;
+  border-radius: 9px;
+  padding: 10px 14px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  cursor: pointer;
+  box-shadow: 0 6px 22px rgba(240, 81, 44, 0.34);
+  margin-bottom: 18px;
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+.cta-block:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.cta-plus {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.22);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+}
+
+.sb-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sb-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 9px 11px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.16s ease;
+}
+.sb-item:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+.sb-item.active {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+.sb-ico { font-size: 0.95rem; opacity: 0.85; width: 18px; text-align: center; }
+.sb-tag {
+  margin-left: auto;
+  font-family: Consolas, monospace;
+  font-size: 0.7rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+.sb-tag.live-tag {
+  background: rgba(240, 81, 44, 0.22);
+  color: #ff8c70;
+}
+
+.sb-bottom {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sb-status-list { display: flex; flex-direction: column; gap: 6px; font-size: 0.76rem; color: var(--muted); }
+.sb-stat-line { display: flex; align-items: center; gap: 8px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.dot-green { background: var(--green); box-shadow: 0 0 8px rgba(45, 212, 126, 0.7); }
+.dot-amber { background: var(--amber); box-shadow: 0 0 8px rgba(245, 166, 35, 0.7); }
+.dot-red { background: var(--danger); box-shadow: 0 0 8px rgba(229, 57, 80, 0.7); }
+
+.sb-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+.avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #f0512c, #8c2312);
+  color: #fff;
+  font-weight: 800;
+  font-family: Consolas, monospace;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.user-name { font-size: 0.82rem; font-weight: 700; color: #fff; }
+.user-ip { font-size: 0.72rem; color: var(--muted); }
+
+/* Right Full-Width Workspace */
+.workspace {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cmd-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
-  background: rgba(11, 18, 29, 0.92);
-  backdrop-filter: blur(8px);
-}
-.topbar h1 { margin: 0; font-size: 1.24rem; color: var(--gold); letter-spacing: 0.02em; }
-.sub { margin: 4px 0 0; font-size: 0.84rem; color: var(--muted); }
-.badges { display: flex; gap: 8px; flex-wrap: wrap; }
-.badge {
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  border: 1px solid var(--border);
-  white-space: nowrap;
-}
-.badge.ok { color: var(--ok); border-color: rgba(79, 209, 139, 0.65); background: rgba(79, 209, 139, 0.08); }
-.badge.warn { color: var(--warn); border-color: rgba(245, 185, 66, 0.65); background: rgba(245, 185, 66, 0.08); }
-.badge.bad { color: var(--bad); border-color: rgba(255, 77, 109, 0.7); background: rgba(255, 77, 109, 0.1); }
-.badge.perm-badge {
-  color: #ffd0d9;
-  border-color: #ff4d6d;
-  background: rgba(255, 77, 109, 0.24);
-  box-shadow: 0 0 10px rgba(255, 77, 109, 0.25);
-}
-.badge.muted-badge {
-  color: var(--muted);
-  border-color: var(--border);
-}
-.toast {
-  background: #162e24;
-  border-bottom: 1px solid var(--ok);
-  color: #c8f7dc;
-  padding: 10px 26px;
-  font-size: 0.9rem;
-}
-.toast.toast-err {
-  background: #35161f;
-  border-bottom-color: var(--bad);
-  color: #ffd3dc;
-}
-
-/* Main Navigation Tabs */
-.main-nav {
-  background: rgba(9, 15, 24, 0.9);
-  border-bottom: 1px solid rgba(56, 232, 255, 0.16);
-}
-.main-nav-inner {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 10px 20px;
-  display: flex;
   gap: 10px;
-  flex-wrap: wrap;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(12, 12, 15, 0.72);
+  backdrop-filter: blur(10px);
 }
-.nav-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: rgba(18, 28, 42, 0.85);
-  color: var(--muted);
+.cmd-left, .cmd-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cmd-live { display: flex; align-items: center; gap: 8px; }
+.cmd-status { font-size: 0.76rem; letter-spacing: 0.08em; color: #d9dce6; }
+.mobile-menu-btn {
+  display: none;
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 9px 16px;
-  font-size: 0.92rem;
-  font-weight: 700;
+  border-radius: 7px;
+  padding: 5px 10px;
   cursor: pointer;
-  transition: all 0.2s ease;
 }
-.nav-tab:hover {
-  color: var(--text);
-  border-color: rgba(245, 196, 81, 0.6);
-}
-.nav-tab.active {
-  color: var(--gold);
-  border-color: var(--gold);
-  background: rgba(245, 196, 81, 0.1);
-  box-shadow: 0 0 16px rgba(245, 196, 81, 0.16);
-}
-.nav-tab-hud.active {
-  color: var(--cyan);
-  border-color: var(--cyan);
-  background: linear-gradient(135deg, rgba(56, 232, 255, 0.14), rgba(14, 28, 46, 0.95));
-  box-shadow: 0 0 20px rgba(56, 232, 255, 0.22);
-}
-.tab-pill {
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 0.74rem;
-  font-family: Consolas, monospace;
-}
-.warn-pill { background: rgba(245, 185, 66, 0.2); color: var(--warn); }
-.cyan-pill { background: rgba(56, 232, 255, 0.18); color: var(--cyan); }
-
 .pulse-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--cyan);
-  box-shadow: 0 0 10px var(--cyan);
-  display: inline-block;
-  animation: pulseGlow 1.8s infinite;
+  background: var(--ember-bright);
+  box-shadow: 0 0 10px var(--ember-bright);
+  animation: pulseEmber 1.8s infinite;
 }
-.pulse-lg {
-  width: 11px;
-  height: 11px;
-}
-@keyframes pulseGlow {
+@keyframes pulseEmber {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.35; transform: scale(1.3); }
 }
 
-.container {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 20px;
+.banner {
+  padding: 10px 24px;
+  font-size: 0.86rem;
+  border-bottom: 1px solid var(--border);
+}
+.banner-ok { background: rgba(45, 212, 126, 0.14); color: #b9f6d4; border-bottom-color: rgba(45, 212, 126, 0.45); }
+.banner-err { background: rgba(229, 57, 80, 0.18); color: #ffd0d7; border-bottom-color: rgba(229, 57, 80, 0.55); }
+
+.stage {
+  width: 100%;
+  padding: 20px 24px 28px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-}
-.kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
-}
-.kpi {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px 16px;
-}
-.kpi span { display: block; font-size: 0.82rem; color: var(--muted); }
-.kpi strong { font-size: 1.65rem; color: var(--text); }
-.kpi.warn-border { border-left: 4px solid var(--bad); }
-.kpi.gold-border { border-left: 4px solid var(--gold); }
-.kpi.ok-border { border-left: 4px solid var(--ok); }
-.card {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 18px;
-}
-h2 { margin: 0 0 12px; font-size: 1.04rem; color: var(--gold); }
-.two-col {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
   gap: 16px;
 }
-.preset-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.chip {
-  background: #1a2635;
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 5px 12px;
-  font-size: 0.82rem;
-  cursor: pointer;
-}
-.chip:hover { border-color: var(--gold); }
-.form-grid {
+
+/* ====== TOP 4 MICRO-CHART KPI CARDS ====== */
+.kpi-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 14px;
 }
-.form-grid label { display: flex; flex-direction: column; font-size: 0.82rem; color: var(--muted); gap: 4px; }
-.span2 { grid-column: span 2; }
-.span3 { grid-column: span 3; }
-input, select {
-  background: var(--panel2);
+.kpi-box {
+  background: var(--surface);
   border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font: inherit;
+  border-radius: 14px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
-.actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-button.primary {
-  background: #c89532;
-  color: #0b1018;
-  border: none;
-  border-radius: 8px;
-  padding: 8px 14px;
+.kpi-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.delta {
+  font-family: Consolas, monospace;
+  font-size: 0.72rem;
   font-weight: 700;
-  cursor: pointer;
 }
-button.danger {
-  background: #c43652;
+.delta-ember { color: var(--ember-bright); }
+.delta-amber { color: var(--amber); }
+.delta-green { color: var(--green); }
+.kpi-body {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+}
+.kpi-val {
+  display: block;
+  font-size: 1.9rem;
+  font-weight: 700;
+  line-height: 1.1;
   color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 6px 12px;
-  font-weight: 600;
-  cursor: pointer;
+  font-variant-numeric: tabular-nums;
 }
-button.ghost {
-  background: transparent;
-  color: var(--text);
+.kpi-sub { font-size: 0.74rem; color: var(--muted); margin-top: 4px; }
+
+.spark-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 36px;
+}
+.spark-col {
+  width: 4px;
+  border-radius: 2px;
+}
+.col-green { background: var(--green); opacity: 0.85; }
+.col-ember { background: var(--ember-bright); box-shadow: 0 0 8px rgba(255, 102, 64, 0.5); }
+
+.mini-ring { width: 46px; height: 46px; flex-shrink: 0; }
+.mini-arc { width: 62px; height: 40px; flex-shrink: 0; }
+
+.wave-bars {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 36px;
+}
+.wave-col {
+  width: 3px;
+  border-radius: 999px;
+  background: rgba(245, 166, 35, 0.55);
+}
+.wave-col.hot {
+  background: var(--ember-bright);
+  box-shadow: 0 0 8px rgba(255, 102, 64, 0.6);
+}
+
+/* ====== MAIN 2-COLUMN COMMAND GRID ====== */
+.command-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.panel {
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 12px;
-  cursor: pointer;
+  border-radius: 14px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
 }
-button.ghost:hover { border-color: var(--cyan); color: var(--cyan); }
-button:disabled { opacity: 0.55; cursor: not-allowed; }
-.result-box, .approval-card {
-  margin-top: 12px;
-  background: var(--panel2);
+.panel-ember {
+  border-color: rgba(240, 81, 44, 0.35);
+  background: linear-gradient(145deg, rgba(36, 17, 16, 0.72), rgba(19, 19, 23, 0.94));
+}
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.panel h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #fff;
+}
+.panel p { margin: 3px 0 0; }
+.kicker-ember {
+  font-family: Consolas, monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  color: var(--ember-bright);
+  margin-bottom: 3px;
+}
+
+/* World Map */
+.map-meta { display: flex; align-items: center; gap: 8px; }
+.world-map-wrap {
+  position: relative;
+  border-radius: 12px;
+  background: rgba(10, 10, 13, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 10px;
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+.world-map-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.hotspot-pulse {
+  animation: mapPulse 2.4s ease-in-out infinite;
+}
+@keyframes mapPulse {
+  0%, 100% { opacity: 0.95; }
+  50% { opacity: 0.45; }
+}
+.attack-arc {
+  animation: arcFlow 2.6s linear infinite;
+}
+@keyframes arcFlow {
+  from { stroke-dashoffset: 30; }
+  to { stroke-dashoffset: 0; }
+}
+.map-tooltip {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: rgba(15, 15, 19, 0.95);
+  border: 1px solid rgba(240, 81, 44, 0.5);
+  border-radius: 10px;
+  padding: 9px 12px;
+  min-width: 210px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+}
+.map-empty-hint {
+  position: absolute;
+  bottom: 10px;
+  left: 12px;
+  right: 12px;
+  text-align: center;
+  font-size: 0.76rem;
+  color: var(--muted);
+  background: rgba(12, 12, 15, 0.78);
+  padding: 5px 10px;
+  border-radius: 8px;
+}
+
+/* Region horizontal ember bars */
+.region-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+}
+.region-row { display: flex; flex-direction: column; gap: 4px; }
+.region-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.8rem;
+}
+.region-count { color: #e2e4ec; font-weight: 700; }
+.region-name { color: var(--muted); }
+.region-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+.region-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #b82914, #ff6640);
+  box-shadow: 0 0 10px rgba(240, 81, 44, 0.5);
+}
+.panel-foot {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Right AI Live Activity Feed */
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  max-height: 540px;
+}
+.activity-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.activity-item:hover, .activity-item.selected {
+  background: rgba(240, 81, 44, 0.08);
+  border-color: rgba(240, 81, 44, 0.42);
+}
+.act-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 0.84rem;
+  flex-shrink: 0;
+}
+.ico-critical { background: rgba(240, 81, 44, 0.2); color: #ff7a59; border: 1px solid rgba(240, 81, 44, 0.45); }
+.ico-high { background: rgba(245, 166, 35, 0.18); color: var(--amber); border: 1px solid rgba(245, 166, 35, 0.4); }
+.ico-medium { background: rgba(56, 200, 255, 0.14); color: #7ce0ff; border: 1px solid rgba(56, 200, 255, 0.35); }
+.ico-low { background: rgba(45, 212, 126, 0.14); color: var(--green); border: 1px solid rgba(45, 212, 126, 0.35); }
+
+.act-content { flex: 1; min-width: 0; }
+.act-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.act-title { font-size: 0.85rem; color: #fff; }
+.act-meta { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+.act-ai-snippet {
+  font-size: 0.76rem;
+  color: #c2c6d4;
+  margin-top: 4px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.act-arrow { color: var(--muted); font-size: 0.85rem; flex-shrink: 0; }
+
+/* AI Trace Drawer */
+.trace-drawer {
+  border-color: rgba(240, 81, 44, 0.42);
+  background: linear-gradient(155deg, rgba(30, 16, 16, 0.9), rgba(16, 16, 20, 0.96));
+}
+.trace-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+.trace-col {
+  background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px 14px;
 }
-.tri {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
-  font-size: 0.86rem;
-}
-.tri p { margin: 4px 0; }
-.row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.block-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border);
-}
-.block-info { flex: 1; min-width: 0; }
-.nowrap-btn { white-space: nowrap; flex-shrink: 0; }
-.block-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.duration-select { padding: 5px 8px; font-size: 0.84rem; }
-.history-box {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--border);
-}
-.history-box h3 { margin: 0 0 8px; font-size: 0.88rem; color: var(--muted); }
-.history-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 6px 0;
-  border-bottom: 1px solid rgba(42, 55, 71, 0.55);
-}
-.history-row > span { white-space: nowrap; flex-shrink: 0; }
-.tabs { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
-.tabs button {
-  background: var(--panel2);
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 7px 14px;
-  cursor: pointer;
-}
-.tabs button.active { color: var(--gold); border-color: var(--gold); font-weight: 700; }
-.report-pre {
-  background: #090e15;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 14px;
-  overflow-x: auto;
-  max-height: 420px;
-  font-size: 0.84rem;
-  white-space: pre-wrap;
-}
-.audit-list { max-height: 260px; overflow-y: auto; }
-.audit-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: 0.84rem;
-}
-.test-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.84rem;
-  color: var(--gold);
-  cursor: pointer;
-}
-code { color: #a7d4ff; font-family: Consolas, monospace; }
-.muted { color: var(--muted); }
-.small { font-size: 0.82rem; }
-
-/* ====== FUTURISTIC MONITOR HUD STYLES ====== */
-.hud-stage {
-  position: relative;
-}
-.hud-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 14px 18px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, rgba(12, 24, 42, 0.92), rgba(8, 15, 27, 0.92));
-  border: 1px solid rgba(56, 232, 255, 0.28);
-  box-shadow: 0 0 28px rgba(56, 232, 255, 0.08);
-}
-.hud-live-status { display: flex; align-items: center; gap: 12px; }
-.hud-kicker {
+.trace-label {
   font-family: Consolas, monospace;
   font-size: 0.72rem;
-  letter-spacing: 0.14em;
-  color: var(--cyan);
-  text-transform: uppercase;
-  margin-bottom: 2px;
+  letter-spacing: 0.08em;
+  color: var(--ember-bright);
+  margin-bottom: 6px;
 }
-.hud-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* 24h Waveform */
+.readout-pill {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 11px;
+}
+.txt-ember { color: var(--ember-bright); }
+.txt-amber { color: var(--amber); }
+.txt-green { color: var(--green); }
+.wave-svg-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.wave-svg { width: 100%; min-width: 520px; height: auto; display: block; }
+
+/* Controls, Inputs, Buttons */
 .seg-group {
   display: inline-flex;
-  background: #09111c;
-  border: 1px solid rgba(56, 232, 255, 0.24);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 2px;
 }
@@ -1667,349 +2160,242 @@ code { color: #a7d4ff; font-family: Consolas, monospace; }
   color: var(--muted);
   border: none;
   border-radius: 6px;
-  padding: 5px 11px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.seg-btn.active {
-  background: rgba(56, 232, 255, 0.18);
-  color: var(--cyan);
-}
-.hud-btn {
-  background: rgba(14, 26, 43, 0.9);
-  color: var(--text);
-  border: 1px solid rgba(56, 232, 255, 0.28);
-  border-radius: 8px;
-  padding: 6px 12px;
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.hud-btn.active { border-color: var(--ok); color: var(--ok); }
-.hud-btn-cyan {
-  border-color: var(--cyan);
-  color: var(--cyan);
-  background: rgba(56, 232, 255, 0.1);
-}
-.hud-btn-cyan:hover { background: rgba(56, 232, 255, 0.2); }
-.hud-btn-danger {
-  border-color: rgba(255, 77, 109, 0.8);
-  color: #ffd5de;
-  background: rgba(255, 77, 109, 0.18);
-}
-.hud-btn-danger:hover { background: rgba(255, 77, 109, 0.34); }
-
-.hud-card {
-  background:
-    linear-gradient(160deg, rgba(14, 25, 42, 0.92) 0%, rgba(9, 15, 25, 0.96) 100%);
-  border: 1px solid rgba(56, 232, 255, 0.22);
-  border-radius: 14px;
-  padding: 18px;
-  box-shadow:
-    inset 0 1px 0 rgba(56, 232, 255, 0.1),
-    0 12px 30px rgba(0, 0, 0, 0.35);
-}
-.hud-card h2 { color: #eef7ff; margin: 2px 0 12px; }
-.hud-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 14px;
-}
-.hud-kpi { display: flex; flex-direction: column; gap: 6px; }
-.hud-label {
-  font-family: Consolas, monospace;
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  color: #7ca4cc;
-}
-.hud-kpi-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.hud-num {
-  font-family: Consolas, monospace;
-  font-size: 1.78rem;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
-}
-.hud-subtag { font-size: 0.78rem; color: var(--muted); white-space: nowrap; }
-.neon-cyan { color: var(--cyan); text-shadow: 0 0 12px rgba(56, 232, 255, 0.35); }
-.neon-crimson { color: var(--bad); text-shadow: 0 0 12px rgba(255, 77, 109, 0.35); }
-.neon-gold { color: var(--gold); text-shadow: 0 0 12px rgba(245, 196, 81, 0.3); }
-
-.lvl-ok { color: var(--ok); }
-.lvl-med { color: var(--cyan); }
-.lvl-high { color: var(--warn); }
-.lvl-crit { color: var(--bad); text-shadow: 0 0 14px rgba(255, 77, 109, 0.55); }
-.energy-bar {
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.07);
-  overflow: hidden;
-}
-.energy-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 0.4s ease;
-}
-.energy-fill.lvl-ok { background: linear-gradient(90deg, #27a96c, #4fd18b); }
-.energy-fill.lvl-med { background: linear-gradient(90deg, #1aa3c8, #38e8ff); }
-.energy-fill.lvl-high { background: linear-gradient(90deg, #d9822b, #f5b942); }
-.energy-fill.lvl-crit { background: linear-gradient(90deg, #c92045, #ff4d6d); }
-
-.hud-mini-link {
-  background: rgba(245, 196, 81, 0.14);
-  color: var(--gold);
-  border: 1px solid rgba(245, 196, 81, 0.5);
-  border-radius: 6px;
-  padding: 3px 9px;
-  font-size: 0.76rem;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.hud-section-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-/* Manual Blocker Console */
-.hud-blocker {
-  border-color: rgba(255, 77, 109, 0.35);
-  background:
-    linear-gradient(135deg, rgba(28, 15, 28, 0.85), rgba(10, 18, 32, 0.96));
-}
-.blocker-grid {
-  display: grid;
-  grid-template-columns: 1.1fr 1.6fr 1.2fr auto;
-  gap: 12px;
-  align-items: end;
-}
-.hud-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 0.8rem;
-  color: #9bb8d6;
-}
-.hud-input {
-  background: rgba(6, 12, 20, 0.9);
-  border: 1px solid rgba(56, 232, 255, 0.3);
-  color: #f0f8ff;
-  border-radius: 9px;
-  padding: 9px 12px;
-}
-.hud-input:focus {
-  outline: none;
-  border-color: var(--cyan);
-  box-shadow: 0 0 12px rgba(56, 232, 255, 0.25);
-}
-.duration-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.dur-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: rgba(9, 17, 29, 0.9);
-  color: var(--muted);
-  border: 1px solid rgba(56, 232, 255, 0.22);
-  border-radius: 8px;
-  padding: 7px 10px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: all 0.16s ease;
-}
-.dur-pill .dur-code {
-  font-family: Consolas, monospace;
-  font-size: 0.72rem;
-  opacity: 0.8;
-}
-.dur-pill.active {
-  color: var(--cyan);
-  border-color: var(--cyan);
-  background: rgba(56, 232, 255, 0.16);
-  box-shadow: 0 0 12px rgba(56, 232, 255, 0.2);
-}
-.dur-pill.dur-perm.active {
-  color: #ffd5de;
-  border-color: #ff4d6d;
-  background: rgba(255, 77, 109, 0.24);
-  box-shadow: 0 0 14px rgba(255, 77, 109, 0.35);
-}
-.hud-active-blocks {
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px dashed rgba(56, 232, 255, 0.25);
-}
-.badge.cyan-badge {
-  color: var(--cyan);
-  border-color: rgba(56, 232, 255, 0.7);
-  background: rgba(56, 232, 255, 0.12);
-}
-.blocker-submit-wrap { display: flex; }
-.hud-action-btn {
-  background: linear-gradient(135deg, #1698b8, #38e8ff);
-  color: #06101a;
-  border: none;
-  border-radius: 9px;
-  padding: 10px 16px;
-  font-weight: 800;
-  font-size: 0.86rem;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 0 18px rgba(56, 232, 255, 0.28);
-}
-.hud-action-btn.is-perm {
-  background: linear-gradient(135deg, #c92045, #ff4d6d);
-  color: #fff;
-  box-shadow: 0 0 20px rgba(255, 77, 109, 0.4);
-}
-
-/* 24h Waveform SVG */
-.hud-hover-readout {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  background: rgba(7, 14, 24, 0.9);
-  border: 1px solid rgba(56, 232, 255, 0.25);
-  border-radius: 9px;
-  padding: 6px 12px;
-  font-family: Consolas, monospace;
-  font-size: 0.8rem;
-}
-.hud-readout-time { color: #e9f5ff; font-weight: 700; }
-.svg-wrap {
-  width: 100%;
-  overflow-x: auto;
-  background: rgba(5, 10, 18, 0.78);
-  border: 1px solid rgba(56, 232, 255, 0.14);
-  border-radius: 10px;
-  padding: 8px;
-}
-.hud-svg { width: 100%; min-width: 540px; height: auto; display: block; }
-.chart-legend {
-  display: flex;
-  gap: 18px;
-  flex-wrap: wrap;
-  margin-top: 10px;
+  padding: 5px 10px;
   font-size: 0.78rem;
-  color: var(--muted);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
 }
-.dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  display: inline-block;
-  margin-right: 6px;
-}
-.dot-crimson { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
-.dot-cyan { background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
+.seg-btn.active { background: rgba(240, 81, 44, 0.22); color: #fff; }
 
-/* Donut + Vectors */
-.donut-layout {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  flex-wrap: wrap;
+.ghost-sm {
+  background: rgba(255, 255, 255, 0.04);
+  color: #d4d7e2;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 11px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
 }
-.donut-svg { width: 156px; height: 156px; flex-shrink: 0; }
-.donut-legend { flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 10px; }
-.donut-legend-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 0.85rem;
-}
-.legend-left { display: inline-flex; align-items: center; }
+.ghost-sm:hover { border-color: var(--border-strong); color: #fff; }
+.ghost-sm.is-on { border-color: rgba(45, 212, 126, 0.5); color: var(--green); }
 
-.vector-list { display: flex; flex-direction: column; gap: 12px; }
-.vector-row { display: flex; flex-direction: column; gap: 5px; }
-.mini-sev { margin-left: 6px; padding: 1px 6px; font-size: 0.68rem; }
-.vector-track {
-  height: 8px;
-  border-radius: 999px;
+.btn-ember {
+  background: linear-gradient(135deg, #f0512c, #d93c1e);
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-weight: 700;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.btn-danger {
+  background: linear-gradient(135deg, #c92045, #e53950);
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-weight: 700;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.btn-outline {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 7px 13px;
+  font-weight: 600;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.btn-outline:hover { border-color: var(--ember-bright); color: #fff; }
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.chip-dark {
+  font-size: 0.74rem;
+  color: #cfd3df;
   background: rgba(255, 255, 255, 0.06);
-  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  white-space: nowrap;
 }
-.vector-fill { height: 100%; border-radius: 999px; transition: width 0.4s ease; }
-.fill-crit { background: linear-gradient(90deg, #b81d3f, #ff4d6d); box-shadow: 0 0 10px rgba(255, 77, 109, 0.4); }
-.fill-high { background: linear-gradient(90deg, #c7831e, #f5c451); }
-.fill-cyan { background: linear-gradient(90deg, #1789a8, #38e8ff); }
+.pill-ember {
+  font-size: 0.72rem;
+  font-family: Consolas, monospace;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(240, 81, 44, 0.22);
+  color: #ff9a80;
+}
+.mini-tag {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.tag-red { background: rgba(229, 57, 80, 0.2); color: #ff8c9b; border: 1px solid rgba(229, 57, 80, 0.45); }
+.tag-amber { background: rgba(245, 166, 35, 0.16); color: #ffd07a; border: 1px solid rgba(245, 166, 35, 0.4); }
+.tag-green { background: rgba(45, 212, 126, 0.16); color: #7ef0b5; border: 1px solid rgba(45, 212, 126, 0.4); }
+.tag-muted { background: rgba(255, 255, 255, 0.06); color: var(--muted); border: 1px solid var(--border); }
 
-/* Top Attackers */
-.attacker-list { display: flex; flex-direction: column; }
-.attacker-row {
+/* Lists & Forms */
+.list-rows { display: flex; flex-direction: column; }
+.list-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   padding: 11px 0;
-  border-bottom: 1px solid rgba(56, 232, 255, 0.12);
+  border-bottom: 1px solid var(--border);
 }
-.attacker-info { flex: 1; min-width: 0; }
-.ip-glow { color: #d8f6ff; font-size: 0.96rem; }
-.attacker-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.row-main { flex: 1; min-width: 0; }
+.row-badges { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.row-actions { display: flex; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ip-bright { color: #fff; font-size: 0.92rem; }
 
-/* Live Telemetry Stream */
-.stream-terminal {
-  background: #060b12;
-  border: 1px solid rgba(56, 232, 255, 0.16);
-  border-radius: 10px;
-  padding: 8px 12px;
-  max-height: 290px;
-  overflow-y: auto;
+.blocker-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr 1fr auto;
+  gap: 12px;
+  align-items: end;
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.span2 { grid-column: span 2; }
+.span3 { grid-column: span 3; }
+.field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: var(--muted);
 }
-.stream-row {
-  display: flex;
+.input {
+  background: rgba(9, 9, 12, 0.92);
+  border: 1px solid var(--border-strong);
+  color: #fff;
+  border-radius: 8px;
+  padding: 8px 11px;
+  font: inherit;
+}
+.input:focus {
+  outline: none;
+  border-color: var(--ember-bright);
+  box-shadow: 0 0 0 2px rgba(240, 81, 44, 0.2);
+}
+.compact-select { padding: 6px 8px; font-size: 0.8rem; }
+.dur-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.dur-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: rgba(15, 24, 38, 0.7);
-  border-left: 3px solid var(--border);
-  font-size: 0.8rem;
-}
-.stream-row.sev-critical { border-left-color: var(--bad); }
-.stream-row.sev-high { border-left-color: var(--warn); }
-.stream-row.sev-medium { border-left-color: var(--cyan); }
-.stream-row.sev-low { border-left-color: var(--ok); }
-.stream-time { flex-shrink: 0; }
-.stream-ip { flex-shrink: 0; }
-.stream-path {
-  flex: 1;
-  min-width: 140px;
-  color: #cfe0f5;
-  font-family: Consolas, monospace;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
   white-space: nowrap;
 }
+.dur-btn.active {
+  color: #fff;
+  border-color: var(--ember-bright);
+  background: rgba(240, 81, 44, 0.22);
+}
+.dur-btn.perm.active {
+  border-color: var(--danger);
+  background: rgba(229, 57, 80, 0.26);
+}
 
-@media (max-width: 960px) {
+.preset-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.check-label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--amber); cursor: pointer; }
+.inspect-card, .approval-box {
+  margin-top: 12px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.sub-section {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.sub-section h3 { margin: 0 0 8px; font-size: 0.84rem; color: var(--muted); }
+.hist-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.report-pre {
+  background: #070709;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  overflow-x: auto;
+  max-height: 62vh;
+  font-size: 0.84rem;
+  white-space: pre-wrap;
+}
+
+/* Quick Block Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 60;
+}
+.modal-box {
+  width: 100%;
+  max-width: 540px;
+  background: #131318;
+  border: 1px solid rgba(240, 81, 44, 0.45);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+}
+.modal-fields { display: flex; flex-direction: column; gap: 12px; }
+
+/* Responsive */
+@media (max-width: 1220px) {
+  .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .command-grid, .two-col { grid-template-columns: 1fr; }
   .blocker-grid { grid-template-columns: 1fr; }
 }
-@media (max-width: 760px) {
+@media (max-width: 900px) {
+  .mobile-menu-btn { display: inline-block; }
+  .sidebar {
+    position: fixed;
+    left: -260px;
+    top: 0;
+    bottom: 0;
+    z-index: 50;
+    transition: left 0.2s ease;
+  }
+  .sidebar.open { left: 0; }
+  .kpi-strip { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
   .span2, .span3 { grid-column: span 1; }
-  .attacker-row { flex-direction: column; align-items: flex-start; }
+  .list-row { flex-direction: column; align-items: flex-start; }
 }
 </style>
