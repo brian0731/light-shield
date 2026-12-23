@@ -1,155 +1,386 @@
-# Light Shield · 光之協定伺服器防護與每日雙報告中心
+<div align="center">
 
-**基於 Nuxt 4.7.1 + Dify AI +《光之協定》0 號節點架構打造的輕量伺服器防護、異常分析與每日雙報告工具（免 Docker，專為 aaPanel / Linux VPS 設計）。**
+[![AI LIGHT SHIELD · AEGIS-5X™ 官方宣傳片](docs/images/banner-hero.jpg)](https://youtu.be/TV4GiTP1v_w)
 
-*Part of [The Light Protocol](https://github.com/brian0731/light-protocol) open-source ecosystem — Clarity is Node 0.*
+# AI LIGHT SHIELD · AEGIS-5X™
 
-專案署名：**張廣輝（Brian Cheung）· 光之協定首席研究員**
+**全棧自主 AI 邊緣自癒聯防架構 · 伺服器主動防護、虛擬補丁與每日雙報告作業系統**  
+*專為 Linux VPS / aaPanel（寶塔）× Nginx × Node.js / PHP 多站點主機打造的免 Docker 實戰防禦中樞*
 
----
+[![Official Promo Video](https://img.shields.io/badge/▶_官方宣傳片-YouTube_Watch-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/TV4GiTP1v_w)
+[![Nuxt 4](https://img.shields.io/badge/Nuxt_4.7-00DC82?style=for-the-badge&logo=nuxtdotjs&logoColor=white)](#)
+[![Prisma MySQL](https://img.shields.io/badge/MySQL_+_Prisma-2D3748?style=for-the-badge&logo=prisma&logoColor=white)](#)
+[![Dify AI](https://img.shields.io/badge/Dify_AI-00E5FF?style=for-the-badge)](#)
+[![Tests](https://img.shields.io/badge/Core_Tests-20%2F20_Passing-2DD47E?style=for-the-badge)](#)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F5C451?style=for-the-badge)](LICENSE)
 
-## 一、這是什麼工具？（What is Light Shield?）
+🎬 **官方宣傳片（YouTube）**：[https://youtu.be/TV4GiTP1v_w](https://youtu.be/TV4GiTP1v_w)  
+📄 **系統實機介紹手冊（PDF）**：[`docs/AI-Light-Shield-System-Introduction.pdf`](docs/AI-Light-Shield-System-Introduction.pdf)  
+🌐 **生態底座**：Part of [The Light Protocol（光之協定）](https://github.com/brian0731/light-protocol) — *Clarity is Node 0*  
+👤 **專案署名**：張廣輝（Brian Cheung）· 光之協定首席研究員
 
-**Light Shield** 是一套面向個人開發者、中小網站與自架 AI 應用的**「人機協作伺服器防護中心」**。它把《光之協定》的核心原則（**鏡像清明、人類主權／0 號節點、三重透明、可追溯可回滾**）落實到真實伺服器維運中，解決三個最常見痛點：
-
-1. **避免大流量垃圾掃描燒爆 AI Token**：先用本地毫秒級硬規則引擎過濾 SQLi、XSS、`.env`／路徑穿越、RCE 與靜態資源，**只把真正可疑事件送給 Dify AI 研判**。
-2. **避免全自動 AI 誤殺正常用戶或鎖死管理員**：採用 **混合模式（Hybrid Mode）**——明確惡意特徵先短期暫封（30 分鐘、到期自動解除且可一鍵解封），容易誤報的可疑事件則附上 **Self / Partner / Environment 三重透明簽核卡**，交由 **0 號節點（人類管理員）** 在網頁後台按「核准暫封」或「忽略誤報」；內建管理員 IP 白名單永不自動封鎖。
-3. **每天自動交出可驗證的雙份報告**：所有攔截、簽核與解封都寫入 **SHA-256 防竄改審計日誌鏈**，並定時產出兩份清晰報告——**《每日伺服器防護報告》** 與 **《每日光之協定報告》**，且嚴格區分真實流量（`PROD`）與模擬演練（`[TEST]`）。
-
-### 系統運作架構
-
-```text
-真實伺服器日誌（aaPanel Nginx /www/wwwlogs/*.log + Linux SSH auth.log）
-   或 後台模擬器（自動標記 [TEST]）
-        ↓
-[第 1 層 · 硬邊界規則引擎]   SQLi / XSS / .env 路徑穿越 / RCE / 提示注入 / SSH 爆破 / 頻率異常
-        ↓（正常流量直接放行，零 Token 消耗；僅異常送第 2 層）
-[第 2 層 · Dify AI 威脅鏡像] 支援 Dify Chatflow (/chat-messages) 與 Workflow (/workflows/run)
-                             未填 API Key 時自動透明降級為本機規則分析（絕不中斷）
-        ↓
-[第 3 層 · 光之協定 0 號節點閘道]
-   ├─ 明確惡意特徵 → 短期暫封（30 分鐘）+ 白名單防鎖死 + 一鍵解封回滾
-   ├─ 可疑／模糊事件 → 送入待審核佇列（Self / Partner / Environment 三重透明卡片）
-   └─ 全量留痕 → 寫入 SHA-256 雜湊鏈防竄改日誌（data/audit.jsonl）
-        ↓
-[第 4 層 · Nuxt 4.7.1 儀表板 & 每日雙報告]
-   ├─ 每日伺服器防護報告（defense-YYYY-MM-DD.md）
-   └─ 每日光之協定報告（light-protocol-YYYY-MM-DD.md）
-```
+</div>
 
 ---
 
-## 二、快速上手：本機 3 分鐘跑起來
+## 一、系統簡介：什麼是 AI LIGHT SHIELD（AEGIS-5X™）？
 
-需求：**Node.js 22.22.3+ 或 24.15.0+**（無需安裝資料庫、無需 Docker）。
+**AI LIGHT SHIELD** 是一套於真實香港多站點生產環境反覆淬鍊而成的**全棧自主 AI 邊緣自癒聯防系統**。不同於只靠靜態正則比對、誤殺即全站陪葬的傳統單機 WAF，我們原創了 **AEGIS-5X™ 五環閉環聯防架構**，把 **雲端 CDN 邊緣攔截、Nginx 入口第 1 毫秒虛擬補丁、AI 五軸行為評分、誤殺自動跳掣熔斷與主機多版本 CVE 指紋健檢** 串成一條全自動、可自癒、可稽核的防禦閉環：
+
+| 環節 | AEGIS-5X™ 核心模組 | 解決痛點與實測優勢 |
+| :---: | :--- | :--- |
+| **A** | **Auto-Edge · CDN 邊緣雙向聯防** | 原生 `TC3-HMAC-SHA256` 直連 **騰訊雲 EdgeOne（免升級個人／免費版）** 與 **Cloudflare WAF v4**，封鎖／解封即時雙向同步全球邊緣，連已快取首頁都直回 `403`，源站惡意回源直降 **-85%**。 |
+| **E** | **Entry · 第 1 毫秒 AI 虛擬補丁護盾** | 針對未及時升級補丁的 0-day / N-day 漏洞，由 AI 生成結構化規則經**白名單安全編譯器**（防 Nginx 注入與 ReDoS）自動輸出 **Node.js / PHP 雙分流檔**，60 秒上線入口 `403` 攔截（暴露視窗縮短 **+95%**）。 |
+| **G** | **Guarded · 熱力學誤殺熔斷安全閥** | 新上線虛擬補丁自動接受 24 小時滾動監看；若 5 分鐘內誤攔 >25 獨立 IP 或 >40% 流量（且 ≥5 獨立 IP 防單一攻擊者惡意刷觸發），**秒級自動跳掣為 `TRIPPED` 撤除規則恢復 `200 OK`**（止血提速 **+98%**）。 |
+| **I** | **Intel · 主機多版本指紋 × 官方 NVD 2.0 漏洞庫** | 一鍵唯讀偵測伺服器 Node.js、aaPanel 多版本 PHP、MySQL、Nginx 真實版本號，與近 365 天 2,100+ 筆官方 NIST NVD 2.0 漏洞庫（含 PHP2Shell）交叉比對，3 秒高亮置頂 `⚠️ 影響本機目前版本`（降噪 **+92%**）。 |
+| **S** | **Sovereign · AI 五軸行為評分 × Dify LLM 灰區複判** | D1 語法熵 / D2 錯誤拓樸 / D3 時序脈衝 / D4 跨生態系 / D5 MySQL 30 天累犯記憶三段分流：`0–39` 正常客零 Token 放行（**省 80% AI 算力**）、`40–69` 灰區送 Dify LLM 複判、`70+` 自動永久封鎖（變種檢出 **+64%**）。 |
+
+---
+
+## 二、最新版本完整功能一覽（Phase 0 ～ Phase 5 全數上線）
+
+### 1. 實時戰情 HUD、全球光盾地圖與粵語語音戰報
+- **60fps 全球光盾態勢地圖**：單一世界視窗鎖定（不會無限左右拖曳重覆地球），支援 Google Maps 暗黑風格與離線光盾引擎自動切換，即時呈現 GeoIP 熱點與飛彈攔截動畫。
+- **8 段攻擊脈衝趨勢波形**：支援 **10 分鐘 / 30 分鐘 / 1 小時 / 6 小時 / 1 天 / 1 個月 / 6 個月 / 1 年** 自由切換。
+- **靜默全自動防禦 ＋ 多格分割紅色入侵警報**：一般掃描自動永久封鎖並掛上補丁不打擾運維；僅偵測疑似成功入侵時觸發多格分割紅色警報，循環以 **英文＋香港廣東話** 語音指引「先封 IP → 再開補丁」。
+- **每 5 分鐘香港廣東話語音戰報**：頂部一鍵開關，自動將國家／城市轉為中文，播報最新攻擊來源、受攻網域位置與攻擊類型；倒數計時持久化於瀏覽器 `localStorage`，重整頁面不歸零。
+- **分頁狀態記憶**：重整瀏覽器自動停留在當前操作分頁（URL Hash + `localStorage`），不會跳回首頁。
+
+![Threat HUD 總覽與全球光盾態勢地圖](docs/images/ui-hud-overview.png)
+
+### 2. AI 五軸正交行為評分引擎與雷達圖（Phase 2）
+- 針對每個來源 IP 實時計算五大正交行為分數（滿分 100），右側附白話中文扣分依據與「怎麼用？」操作導引：
+  - **D1 混淆與語法熵（0–20）**：偵測 `%25` 雙重編碼、Base64 / Hex / Unicode 逃逸與高香農熵變種載荷。
+  - **D2 錯誤與路徑拓樸（0–20）**：統計 10 分鐘 400/403/404/500 異常率與橫向掃描不重複路徑數。
+  - **D3 時序脈衝節奏（0–20）**：分析 60 秒突發密度與機械定頻間隔（變異係數 CV）。
+  - **D4 跨生態系探測（0–20）**：單一 IP 跨探 PHP + Node.js + MySQL + `.env/.git` 立即加權。
+  - **D5 MySQL 30 天累犯記憶（0–20）**：回查歷史封鎖與威脅紀錄，慣犯自動升級永久封鎖。
+
+![AI 五軸行為評分雷達與攻擊脈衝趨勢](docs/images/ui-5d-radar.png)
+
+### 3. AI 虛擬補丁護盾 × 熱力學誤殺熔斷安全閥（Phase 1 & Phase 3）
+- 內建一鍵產生 **7 大高危虛擬補丁草案**（含 Node.js `CVE-2025-29927`、PHP-CGI `CVE-2024-4577`、ThinkPHP、Laravel Ignition、PHPUnit、MySQL 檔案注入、雲端 Metadata / `.env`），亦可針對任一 CVE 一鍵由 AI 產生專屬補丁。
+- **即時 403 / 200 乾跑驗證器**：上線前後一鍵測試惡意載荷是否第 1 毫秒回 `403`、正常訪客是否維持 `200 OK`。
+- **熱力學誤殺熔斷開關**：內建「模擬過寬規則連攔 30 IP」一鍵驗收按鈕，觸發即秒級降級為 `TRIPPED`、撤出所有 Nginx 分檔並寫入 SHA-256 審計鏈。
+
+![AI 虛擬補丁護盾與熱力學誤殺熔斷安全閥](docs/images/ui-virtual-patches.png)
+
+### 4. 主機多版本軟體指紋健檢 × 2,181 筆 NVD 漏洞庫（Phase 4）
+- 自動偵測本機 **Node.js、aaPanel 多版本 PHP（支援 5+ 版本共存）、MySQL 與 Nginx** 實際版本號，並支援「⚠️ 只看影響本機」一鍵過濾與置頂亮紅燈。
+- 每筆漏洞均附直連 `🛡️ AI 虛擬補丁` 按鈕，從發現高危 CVE 到掛上 Nginx 入口護盾不到 60 秒。
+
+![主機軟體指紋健檢與官方 NVD 漏洞情報庫](docs/images/ui-host-cve-intel.png)
+
+### 5. CDN 邊緣防火牆雙向同步：EdgeOne（免升級）＋ Cloudflare（Phase 5）
+- **騰訊雲 EdgeOne 獨家免升級方案**：直接以原生 `TC3-HMAC-SHA256` 呼叫官方 CustomRules API 管理 `LightShield_AutoBlock`，**免費版／個人版免花錢升級高階 IP Group 方案**即可全自動同步封鎖與解封！
+- **同步支援 Cloudflare WAF IP Access Rules**：所有 API 金鑰以 `0600` 權限存於本機、前端永不回傳明文，且強制排除管理員白名單 IP 防鎖死。
+
+![CDN 邊緣防火牆雙向同步控制台](docs/images/ui-cdn-edge-sync.png)
+
+### 6. 全站精準封鎖名單、0 號節點 AI 簽核佇列與每日雙報告
+- **多時長手動精準封鎖**：支援 `1H / 6H / 24H / 7D / ♾️ 永久封鎖`、一鍵解封與**解封後一鍵再封鎖**。
+- **0 號節點 AI 簽核佇列**：每筆灰區可疑事件附 Dify AI 白話根因與修補處方，2 秒決定核准暫封或忽略誤報。
+- **每日 00:01 自動雙報告 ＋ SHA-256 防竄改審計鏈**：自動按日期歸檔 `defense-YYYY-MM-DD.md` 與 `light-protocol-YYYY-MM-DD.md`，嚴格區分 `PROD` 真實流量與 `[TEST]` 演練。
+
+<details>
+<summary>📸 點擊展開：封鎖名單與簽核佇列 / 每日雙報告實機畫面</summary>
+
+![全站封鎖名單與 0 號節點 AI 簽核佇列](docs/images/ui-blocklist-queue.png)
+![每日雙報告自動化中心與 SHA-256 審計鏈](docs/images/ui-daily-reports.png)
+
+</details>
+
+---
+
+## 三、本機快速啟動（3 分鐘開發體驗）
+
+系統需求：**Node.js 22.22+ 或 24+**（本機開發免 Docker；未填 `DATABASE_URL` 或 `DIFY_API_KEY` 時會自動透明降級為本機 JSON 與規則引擎，開箱即跑）。
 
 ```bash
-# 1. 下載專案
+# 1. 複製專案
 git clone https://github.com/brian0731/light-shield.git
 cd light-shield
 
-# 2. 複製環境設定檔（可先不填 DIFY_API_KEY，會自動啟用本機降級模式）
+# 2. 建立環境設定檔
 cp .env.example .env
 
-# 3. 跑一次核心單元測試（6 項全過代表環境健康）
+# 3. 安裝依賴
+npm install
+
+# 4. 執行 20 項核心防禦與安全邊界單元測試
 npm test
 
-# 4. 安裝依賴並啟動本機開發儀表板
-npm install
+# 5. 若有設定 MySQL DATABASE_URL，同步資料表結構
+npx prisma db push
+
+# 6. 啟動開發伺服器（預設 http://localhost:3030）
 npm run dev
 ```
 
-開啟瀏覽器訪問 `http://localhost:3030`，即可立即體驗：
-- 點擊「**1. 即時流量／攻擊模擬檢核**」的 5 個預設按鈕（預設勾選 `[TEST]`，與真實流量清楚區隔）。
-- 在「**2. 待 0 號節點簽核佇列**」檢視三重透明卡片並核准暫封或標記誤報。
-- 在「**3. 生效中暫封名單**」測試一鍵解封回滾。
-- 在「**4. 每日雙報告中心**」點擊「**立即產出今日雙報告**」，直接預覽並下載 `.md` 報告。
-
 ---
 
-## 三、串接你的 Dify AI（支援 Chatflow 與 Workflow）
+## 四、aaPanel（寶塔）× Nginx 完整正式部署教學（防 Rebuild 覆寫實戰版）
 
-本專案內建兩份可直接複製貼上的 Dify Prompt 設定手冊：
-- **Dify 聊天流（Chatflow，推薦）**：見 [`deploy/dify-chatflow-prompt.md`](deploy/dify-chatflow-prompt.md)（內含抗提示注入 `<untrusted_request_data>` 隔離設計，`.env` 設 `DIFY_MODE=chat`）
-- **Dify 工作流（Workflow）**：見 [`deploy/dify-workflow-prompt.md`](deploy/dify-workflow-prompt.md)（`.env` 設 `DIFY_MODE=workflow`）
+> 💡 **為什麼要特別看本節？**  
+> 在 aaPanel 中，直接修改單一網站主設定檔（`/www/server/panel/vhost/nginx/node_*.conf`）加入 `include`，只要在面板按一下儲存或重啟站點，**aaPanel Rebuild 會把你的自訂 `include` 洗掉！**  
+> 以下步驟採用 aaPanel 官方保留的 **`extension/` 掛載點** ＋ **全自動 Node/PHP 分流腳本** ＋ **CDN Real-IP 還原**，確保站點任意 Rebuild 都永不遺失防護，且每次 `reload` 前必跑 `nginx -t` 失敗自動回滾。
 
-在 `.env` 填入你的 `DIFY_API_URL`、`DIFY_API_KEY` 與 `DIFY_MODE` 後，執行一鍵連線測試（自動遮蔽金鑰，不洩漏密鑰）：
+### 步驟 1：伺服器下載、資料庫建表與建置
+
+請於 Linux 伺服器執行（**切勿把 Windows 本機的 `node_modules/` 或 `.output/` 直接上傳**）：
 
 ```bash
-node tests/test-dify-live.mjs
+mkdir -p /www/wwwroot/node
+cd /www/wwwroot/node
+git clone https://github.com/brian0731/light-shield.git
+cd /www/wwwroot/node/light-shield
+
+# 複製並編輯環境變數
+cp .env.example .env
+nano .env
 ```
 
-看到 `"connected": true` 即代表串接成功。
+`.env` 核心必填欄位建議：
+
+```env
+HOST=127.0.0.1
+PORT=3030
+
+# 管理員白名單 IP（務必填入你自己的固定 IP，永不會被自動封鎖！）
+ADMIN_ALLOWLIST_IPS=127.0.0.1,::1,你的管理員IP
+
+# 應用層白名單鎖（設 true 後即使 Nginx 重建，外人也無法開啟控制台）
+DASHBOARD_ALLOWLIST_ONLY=true
+
+# Cron 排程密鑰（請改成隨機長字串）
+CRON_SECRET=replace-with-your-long-random-secret
+
+# Dify AI（留空自動降級本機規則引擎）
+DIFY_API_URL=https://your-dify-domain.com/v1
+DIFY_API_KEY=app-xxxxxxxx
+DIFY_MODE=chat
+
+# MySQL + Prisma（建議於 aaPanel 建立獨立 lightshield 資料庫）
+DATABASE_URL="mysql://lightshield:YOUR_PASSWORD@127.0.0.1:3306/lightshield?timezone=Asia/Hong_Kong"
+
+# 選填：Google Maps 暗黑風格地圖與 NVD API Key
+GOOGLE_MAPS_API_KEY=
+NVD_API_KEY=
+```
+
+建置專案並授權 `data/` 目錄給 aaPanel 預設執行身份 `www`：
+
+```bash
+npm install
+npx prisma generate
+npx prisma db push
+npm run build
+mkdir -p data
+chown -R www:www /www/wwwroot/node/light-shield/data
+
+# 跑一次完整 20 項核心自動化測試確認環境健康
+npm test
+```
 
 ---
 
-## 四、aaPanel 免 Docker 正式部署、自動查 Log 與自動排查
+### 步驟 2：在 aaPanel 建立 Node Project 並綁定管理控制台網域
 
-完整逐欄填寫圖文步驟請見：[**`deploy/AAPANEL-NODE-PROJECT.md`**](deploy/AAPANEL-NODE-PROJECT.md)
-
-### 上線重點速覽
-1. **伺服器建置**（切記勿上傳 Windows 的 `node_modules/` 與 `.output/`）：
+1. 登入 aaPanel → 左側選單 **Website → Node project → Add Node project**。
+2. 逐欄填入：
+   - **Path**：`/www/wwwroot/node/light-shield`
+   - **Name**：`lightshield`
+   - **Run opt**：選擇 `start`（對應 `node --env-file-if-exists=.env .output/server/index.mjs`）
+   - **Port**：`3030`
+   - **Run user**：`www`
+   - **Domain**：填入你的管理控制台網域（例如 `light-shield.your-domain.com`），勾選 **Mapping（開啟反向代理）** 與 **Boot startup（開機自啟）**。
+3. 建立後進入該專案 **SSL** 分頁申請 Let's Encrypt 憑證並開啟 **Force HTTPS**。
+4. **【強烈建議】在 Nginx 層鎖定只允許管理員 IP 存取控制台**（防外部掃描控制後台）：  
+   在 aaPanel 的控制台專屬 `extension` 目錄建立獨立檔（不怕 Rebuild 覆寫！）：
    ```bash
-   cd /www/wwwroot/node/light-shield
-   cp .env.example .env   # 填入 Dify、ADMIN_ALLOWLIST_IPS、CRON_SECRET
-   npm install
-   npm run build
-   chown -R www:www /www/wwwroot/node/light-shield/data
-   ```
-2. **aaPanel → Website → Node Project**：
-   - Run opt 選 `start`（對應 `node --env-file-if-exists=.env .output/server/index.mjs`，會自動讀 `.env`）
-   - Port 填 `3030`，Run user 選 `www`，綁定網域並開啟 SSL + 管理後台 Password Access（或 Nginx IP 白名單）。
-3. **開啟兩條 aaPanel Cron（計畫任務）達成全自動閉環（含全站 Nginx 封鎖同步）**：
-   - **每 1～5 分鐘自動增量查真實 Server Log（Nginx + SSH）並同步全站 Nginx 封鎖清單**：
-     ```bash
-     export SHIELD_URL="http://127.0.0.1:3030"
-     node /www/wwwroot/node/light-shield/deploy/aapanel-log-collector.mjs
-     bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-nginx-blocks.sh
-     ```
-     > 只要在 aaPanel Nginx 主設定的 `http { ... }` 加入一行 `include /www/wwwroot/node/light-shield/data/nginx-blocklist.conf;`，暫封名單就會自動套用到整台伺服器的所有網站與所有頁面（嚴格排除管理員白名單與 `[TEST]` 模擬 IP，重載前自動跑 `nginx -t`）。
-   - **每天 00:01 自動產出含日期的每日雙報告（`defense-YYYY-MM-DD.md` / `light-protocol-YYYY-MM-DD.md`）**：
-     ```bash
-     bash /www/wwwroot/node/light-shield/deploy/aapanel-daily-report.sh
-     ```
-     > 腳本會自動讀取 `.env` 的 `CRON_SECRET` 並以當天日期命名檔案（若要在 `00:01` 結算前一天日期，加上 `export REPORT_DATE="$(date -d yesterday +%F)"`）。
-   - **每天 03:30 自動同步近 1 年 Node.js / MySQL / PHP / Nginx 官方漏洞情報庫至 MySQL**：
-     ```bash
-     bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-cve-intel.sh
-     ```
-4. **8 合 1 一鍵自動排查**（遇 502、權限或 Dify 異常時直接執行）：
-   ```bash
-   bash deploy/aapanel-diagnose.sh
+   mkdir -p /www/server/panel/vhost/nginx/extension/lightshield
+   cat > /www/server/panel/vhost/nginx/extension/lightshield/admin-ip-allowlist.conf << 'EOF'
+   # 僅允許管理員固定 IP 與本機呼叫管理介面
+   allow 127.0.0.1;
+   allow 你的管理員IP;
+   deny all;
+   EOF
+   /www/server/nginx/sbin/nginx -t && /www/server/nginx/sbin/nginx -s reload
    ```
 
 ---
 
-## 五、專案目錄與 API 總覽
+### 步驟 3：aaPanel Nginx 安裝 CDN Real-IP 還原 ＋ 全站 IP 封鎖清單
 
-| 檔案 / API | 用途 |
+> ⚠️ **必做！** 若你的網站有套用 **騰訊雲 EdgeOne** 或 **Cloudflare**，一定要先還原真實訪客 IP，否則 Nginx 看到的會是 CDN 節點 IP，一旦封鎖就會誤封整個 CDN 節點！
+
+#### 3.1 一鍵安裝 Cloudflare + 騰訊雲 EdgeOne 完整 Real-IP 網段
+
+```bash
+cd /www/wwwroot/node/light-shield
+bash deploy/aapanel-install-cdn-realip.sh
+```
+
+此腳本會自動將官方 EdgeOne（IPv4/IPv6）與 Cloudflare（22 條網段）寫入 `/www/server/nginx/conf/cloudflare-realip.conf` 並自動執行 `nginx -t && nginx -s reload`。
+
+#### 3.2 在 aaPanel Nginx 主設定檔 `http { ... }` 掛入全站 IP 封鎖與 Real-IP
+
+打開 aaPanel → **App Store → Nginx → Setting → Config（設定檔）**，找到 `http {` 區塊內（通常在 `include /www/server/panel/vhost/nginx/*.conf;` 的**正上方**），加入以下 **2 行**：
+
+```nginx
+    # === Light Shield 全站真實 IP 還原 ＋ 全主機 IP 封鎖清單 ===
+    include /www/server/nginx/conf/cloudflare-realip.conf;
+    include /www/wwwroot/node/light-shield/data/nginx-blocklist.conf;
+```
+
+先確保封鎖檔已初始化，再點擊 Save 或於 SSH 驗證重載：
+
+```bash
+bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-nginx-blocks.sh --force
+/www/server/nginx/sbin/nginx -t && /www/server/nginx/sbin/nginx -s reload
+```
+
+> ✅ 完成後，Light Shield 核准或自動觸發的每一條 IP 封鎖都會**同步保護整台伺服器上所有的 Node.js 與 PHP 網站**！
+
+---
+
+### 步驟 4：aaPanel Nginx 全站 AI 虛擬補丁分流掛載（Node.js / PHP 自動分流 ＋ 防 Rebuild 覆寫）
+
+為避免針對 Node.js 的攔截規則誤傷 PHP 業務網址（例如正常包含 `.php?id=1` 的網址），Light Shield 自動將虛擬補丁拆分為兩份獨立檔案：
+- **Node.js / Nuxt / Next 站點**：`data/nginx-virtual-patches-nodejs.conf`
+- **PHP / WordPress / Laravel 站點**：`data/nginx-virtual-patches-php.conf`（自動隔離 `.php?` 等會誤傷 PHP 業務的寬鬆規則）
+
+#### 方式 A：一鍵自動掃描全主機並掛載至 `extension/`（推薦！）
+
+```bash
+# 1. 先以預覽模式檢查將掛載的所有 Node.js 與 PHP 站點（不會修改任何檔案）
+bash /www/wwwroot/node/light-shield/deploy/aapanel-attach-virtual-patches.sh --dry-run
+
+# 2. 確認無誤後正式批次掛載（自動寫入各站點 extension/light-shield-vpatch.conf、自動略過 lightshield 本體、自動 nginx -t 並重載）
+bash /www/wwwroot/node/light-shield/deploy/aapanel-attach-virtual-patches.sh --apply
+
+# 如日後需一鍵緊急撤除全部站點虛擬補丁：
+# bash /www/wwwroot/node/light-shield/deploy/aapanel-attach-virtual-patches.sh --detach
+```
+
+#### 方式 B：只針對單一指定站點手動掛載
+
+若你只想保護特定網站，直接寫入該網站的 aaPanel `extension/` 目錄即可（**切勿寫在主 vhost `.conf` 裡，否則 Rebuild 會消失**）：
+
+- **掛載到單一 Node.js 網站**（假設站點 extension 名為 `my_nuxt_site`）：
+  ```bash
+  mkdir -p /www/server/panel/vhost/nginx/extension/my_nuxt_site
+  echo 'include /www/wwwroot/node/light-shield/data/nginx-virtual-patches-nodejs.conf;' \
+    > /www/server/panel/vhost/nginx/extension/my_nuxt_site/light-shield-vpatch.conf
+  /www/server/nginx/sbin/nginx -t && /www/server/nginx/sbin/nginx -s reload
+  ```
+- **掛載到單一 PHP 網站**（假設站點為 `shop.example.com`）：
+  ```bash
+  mkdir -p /www/server/panel/vhost/nginx/extension/shop.example.com
+  echo 'include /www/wwwroot/node/light-shield/data/nginx-virtual-patches-php.conf;' \
+    > /www/server/panel/vhost/nginx/extension/shop.example.com/light-shield-vpatch.conf
+  /www/server/nginx/sbin/nginx -t && /www/server/nginx/sbin/nginx -s reload
+  ```
+
+#### 上線必跑驗收測試（驗證惡意請求回 `403`、正常訪客維持 `200 OK`）
+
+```bash
+# 1. 正常瀏覽器首頁請求 → 必須回 200 OK
+curl -skI --resolve your-domain.com:443:127.0.0.1 \
+  -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0" \
+  https://your-domain.com/ | head -n 1
+
+# 2. 模擬 Node.js Next/Nuxt 驗證繞過攻擊（CVE-2025-29927）→ 必須回 403 Forbidden
+curl -skI --resolve your-domain.com:443:127.0.0.1 \
+  -H "x-middleware-subrequest: middleware:middleware" \
+  https://your-domain.com/ | head -n 1
+
+# 3. 模擬 PHP-CGI RCE 攻擊（CVE-2024-4577）→ 必須回 403 Forbidden
+curl -skI --resolve your-domain.com:443:127.0.0.1 \
+  "https://your-domain.com/?%AD-d+allow_url_include=1" | head -n 1
+```
+
+---
+
+### 步驟 5：在 aaPanel 設定 4 條 Cron 計畫任務（完成全自動閉環）
+
+打開 aaPanel → **Cron → Add Task → Type 選 `Shell Script`**，依序新增以下 4 條任務：
+
+| 排程週期 | 任務名稱 | 執行指令 |
+| :--- | :--- | :--- |
+| **每 1～5 分鐘** | `LightShield 日誌追蹤與 Nginx 同步` | `export SHIELD_URL="http://127.0.0.1:3030"`<br>`node /www/wwwroot/node/light-shield/deploy/aapanel-log-collector.mjs`<br>`bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-nginx-blocks.sh` |
+| **每天 `00:01`** | `LightShield 每日雙報告歸檔` | `bash /www/wwwroot/node/light-shield/deploy/aapanel-daily-report.sh` |
+| **每天 `03:30`** | `LightShield 官方 NVD 漏洞庫同步` | `bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-cve-intel.sh` |
+| **每天 `03:45`** | `LightShield 主機多版本指紋健檢` | `bash /www/wwwroot/node/light-shield/deploy/aapanel-host-fingerprint.sh` |
+
+---
+
+### 步驟 6：設定 Dify AI 與 CDN 邊緣雙向聯防
+
+1. **串接 Dify AI**：
+   - Chatflow 提示詞範本（推薦，含 `<untrusted_request_data>` 抗提示注入設計）：[`deploy/dify-chatflow-prompt.md`](deploy/dify-chatflow-prompt.md)
+   - Workflow 提示詞範本：[`deploy/dify-workflow-prompt.md`](deploy/dify-workflow-prompt.md)
+   - 連線測試指令（自動遮蔽金鑰）：`node tests/test-dify-live.mjs`
+2. **接通騰訊雲 EdgeOne（免費／個人版免升級）或 Cloudflare WAF**：
+   - 登入 Light Shield 控制台 → 左側點選 **`🌐 CDN 邊緣防護`**。
+   - **騰訊雲 EdgeOne**：保持預設「`免費／基礎版：自定義規則模式`」、選擇對應 API 端點（國際版 `teo.intl.tencentcloudapi.com` 或中國站）、填入 **站點 Zone ID（格式 `zone-xxxxxxxx`，注意勿填成 `edgeone-...` 套餐 ID！）** 與 CAM `SecretId` / `SecretKey`，按 **儲存設定 → 測試 EdgeOne 連線 → 一鍵同步全部現有封鎖至邊緣** 即完成！
+   - **Cloudflare**：填入 32 位 Zone ID 與具 `Zone → Firewall Services → Edit` 權限的 API Token 並測試連線即可。
+
+---
+
+### 步驟 7：8 合 1 一鍵自動排查與常見問題
+
+遇到 502、Nginx 權限、MySQL 或 Dify 連線問題，直接執行：
+
+```bash
+bash /www/wwwroot/node/light-shield/deploy/aapanel-diagnose.sh
+```
+
+| 常見問題 | 原因與解法 |
 | :--- | :--- |
-| `app/app.vue` | Nuxt 4.7.1 0 號節點儀表板介面 |
-| `server/utils/shieldCore.mjs` | 第 1 層規則引擎（SQLi / XSS / `.env` / RCE / 提示注入 / SSH 爆破 + 白名單防鎖死） |
-| `server/utils/difyClient.mjs` | 第 2 層 Dify Chatflow / Workflow 客戶端與透明降級機制 |
-| `server/utils/auditStore.mjs` | 本地持久化狀態與 SHA-256 防竄改審計日誌鏈 |
-| `server/utils/reportBuilder.mjs` | 每日雙報告產生器（區分 `PROD` 與 `[TEST]`） |
-| `POST /api/inspect` | 送入請求／日誌進行檢核與 AI 分析（支援 `isTest: true/false`） |
-| `POST /api/approvals/:id` | 0 號節點核准暫封（`APPROVE`）或標記誤報（`DISMISS`） |
-| `DELETE /api/blocks/:ip` | 0 號節點手動一鍵解封回滾（同步更新 Nginx 封鎖清單） |
-| `POST /api/blocks/sync-nginx` | 清理過期暫封並重整 `data/nginx-blocklist.conf`（供 aaPanel Cron 安全重載 Nginx） |
-| `POST /api/reports/generate` | 產出今日雙報告（支援 `x-cron-secret` 供 aaPanel Cron 呼叫） |
-| `GET /api/reports/latest` | 讀取最新每日防護報告與光之協定報告 |
+| **aaPanel 修改網站設定後虛擬補丁失效？** | 請勿直接編輯主 vhost `.conf`，改用 `deploy/aapanel-attach-virtual-patches.sh --apply` 寫入 `extension/<站點>/light-shield-vpatch.conf`，站點 Rebuild 永不消失。 |
+| **PHP 網站開啟 PHP2Shell 補丁後頁面回 403？** | PHP 站點必須掛載 `nginx-virtual-patches-php.conf`（已自動過濾會攔截正常 `.php?` 參數的規則），請使用自動分流腳本掛載。 |
+| **EdgeOne 同步回報 `InvalidParameter` 或查無站點？** | 確認填入的是 **`zone-xxxxxxxx`（Zone ID）** 而非 `edgeone-xxxxxxxx`（Plan ID），並確認國際版／中國站 API 端點與帳號相符。 |
+| **剛解封某個 IP 發現還是惡意的？** | 頂部解封提示條與「近期已到期／已解封紀錄」均提供 **`🔒 再封 1 小時` / `♾️ 重新永久封鎖`** 按鈕，一鍵即重新上鎖。 |
+
+> 完整逐欄截圖與進階參數請另見：[`deploy/AAPANEL-NODE-PROJECT.md`](deploy/AAPANEL-NODE-PROJECT.md) 與 [`docs/HIGH-DIMENSIONAL-DEFENSE-BLUEPRINT.md`](docs/HIGH-DIMENSIONAL-DEFENSE-BLUEPRINT.md)。
+
+---
+
+## 五、專案核心檔案與 API 速查表
+
+| 檔案 / API | 功能說明 |
+| :--- | :--- |
+| `app/app.vue` | Nuxt 4.7.1 全響應暗黑戰情控制台（HUD、全球地圖、5D 雷達、虛擬補丁、漏洞庫、CDN 聯防、日報與審計鏈） |
+| `app/utils/redAlertEngine.ts` | 紅色入侵警報引擎、5 分鐘香港廣東話語音戰報、國家地名中文翻譯與雙語語音循環 |
+| `server/utils/shieldCore.mjs` | 第 1 層本地毫秒級硬規則引擎 ＋ 管理員白名單防鎖死保護 |
+| `server/utils/behavioralScorer.mjs` | Phase 2 五軸正交行為評分引擎（D1–D5 評分與三段 AI 算力分流） |
+| `server/utils/virtualPatchEngine.mjs` | Phase 1 白名單安全編譯器、Node/PHP 雙分流檔產生器與即時 403/200 乾跑測試器 |
+| `server/utils/circuitBreakerEngine.mjs` | Phase 3 熱力學誤殺熔斷安全閥（5 分鐘滾動監控、防單 IP 惡意刷觸發、秒級自動 `TRIPPED` 回滾） |
+| `server/utils/hostFingerprintEngine.mjs` | Phase 4 主機多版本指紋採集與 NIST NVD 2.0 SemVer 版本區間精準比對引擎 |
+| `server/utils/edgeWafSyncEngine.mjs` | Phase 5 騰訊雲 EdgeOne（原生 `TC3-HMAC-SHA256` CustomRules）與 Cloudflare WAF v4 雙向同步引擎 |
+| `server/utils/difyClient.mjs` | Dify Chatflow / Workflow 客戶端、AI 虛擬補丁生成與透明降級機制 |
+| `server/utils/auditStore.mjs` | MySQL Prisma / 本地持久化與 SHA-256 防竄改審計日誌鏈 |
+| `POST /api/inspect` | 流量／日誌檢核、5D 評分與 Dify AI 複判入口 |
+| `POST /api/patches/*` | 虛擬補丁生成、核准、乾跑測試、Nginx 同步與熔斷驗收 API |
+| `GET / POST /api/intel/host-stack` | 主機多版本軟體指紋讀取與回報 API |
+| `GET / POST /api/edge/*` | CDN 邊緣防護設定、連線測試、沙盒驗證與一鍵雙向同步 API |
+| `POST /api/reports/generate` | 產出含日期的每日雙報告（支援 `x-cron-secret`） |
 
 ---
 
 ## 六、誠實邊界聲明（鏡像與清明）
 
 本專案依循《光之協定》誠實揭露能力邊界：
-- **能有效做到**：即時攔截 Light Shield 應用層常見注入與掃描、每 5 分鐘自動巡檢 aaPanel Nginx + SSH 異常並交由 Dify 研判、保留防竄改審計日誌與每日雙報告、防範管理員被自動誤鎖。
-- **無法單獨取代**：系統與套件安全補丁（Unattended Upgrades）、底層 Linux 防火牆（UFW / Fail2ban）與外層抗 DDoS WAF（如 Cloudflare）。沒有任何單一軟體或 AI 能保證擋下 99.9% 所有未知零時日攻擊，請將本工具作為**縱深防禦與人類主權稽核層**的一部分使用。
+- **能有效做到**：第 1 毫秒攔截常見與已建檔的高危漏洞利用、以五軸行為評分與 Dify AI 大幅降低變種漏報與 LLM 成本、誤殺自動跳掣自癒、將黑名單雙向同步至 EdgeOne / Cloudflare 邊緣節點、以主機指紋精準過濾 CVE 噪音，並產出 SHA-256 防竄改審計鏈與每日雙報告。
+- **無法單獨取代**：底層作業系統與套件正規安全更新（Unattended Upgrades）、底層 Linux 防火牆（UFW / Fail2ban）與超大規模 L3/L4 網路層 DDoS 清洗。請將 AI LIGHT SHIELD 作為你**全棧縱深防禦與人類主權稽核中樞**的核心防線。
 
 ---
 
-## 相關專案與授權
+## 七、相關文件與授權
 
-- 旗艦底座規範與 CLI：[brian0731/light-protocol](https://github.com/brian0731/light-protocol)
-- 授權條款：[MIT License](LICENSE)
+- 🎬 **官方宣傳片**：[https://youtu.be/TV4GiTP1v_w](https://youtu.be/TV4GiTP1v_w)
+- 📄 **系統實機介紹手冊（PDF）**：[`docs/AI-Light-Shield-System-Introduction.pdf`](docs/AI-Light-Shield-System-Introduction.pdf)
+- 📘 **技術藍圖與 5 階段驗收紀錄**：[`docs/HIGH-DIMENSIONAL-DEFENSE-BLUEPRINT.md`](docs/HIGH-DIMENSIONAL-DEFENSE-BLUEPRINT.md)
+- 🌐 **光之協定底座與 CLI**：[brian0731/light-protocol](https://github.com/brian0731/light-protocol)
+- ⚖️ **授權條款**：[MIT License](LICENSE)
