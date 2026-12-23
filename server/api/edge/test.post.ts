@@ -26,10 +26,11 @@ export default defineEventHandler(async (event) => {
         autoSyncOnBlock: true,
         edgeone: {
           enabled: true,
-          endpoint: 'teo.tencentcloudapi.com',
+          syncMode: 'custom-rule',
+          endpoint: 'teo.intl.tencentcloudapi.com',
           zoneId: 'zone-sim-demo',
-          groupId: '101',
-          groupName: 'light-shield-blocklist',
+          entity: 'ZoneDefaultPolicy',
+          ruleName: 'LightShield_AutoBlock',
           secretId: 'AKID_SIM_DEMO',
           secretKey: 'SIM_SECRET_KEY_DEMO'
         },
@@ -41,6 +42,9 @@ export default defineEventHandler(async (event) => {
       })
 
       const edgeBlockedSet = new Set<string>()
+      let simCustomRules: any[] = [
+        { Name: 'UserExistingRule', Enabled: 'on', Condition: "${http.request.uri.path} eq '/secret'", Action: { Name: 'Deny' } }
+      ]
       const calls: string[] = []
       const mockFetcher = async (url: string, init: any) => {
         const u = String(url)
@@ -49,11 +53,25 @@ export default defineEventHandler(async (event) => {
         if (u.includes('tencentcloudapi.com')) {
           const action = headers['X-TC-Action']
           const hasTc3 = String(headers.Authorization || '').startsWith('TC3-HMAC-SHA256 ')
-          calls.push(`EdgeOne:${action}:${reqBody.Mode || 'read'}:TC3=${hasTc3}`)
-          if (action === 'ModifySecurityIPGroup') {
-            for (const ip of reqBody.IPGroup?.Content || []) {
-              if (reqBody.Mode === 'append') edgeBlockedSet.add(ip)
-              if (reqBody.Mode === 'remove') edgeBlockedSet.delete(ip)
+          calls.push(`EdgeOne:${action}:TC3=${hasTc3}`)
+          if (action === 'DescribeSecurityPolicy') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ Response: { SecurityPolicy: { CustomRules: { Rules: simCustomRules } } } })
+            }
+          }
+          if (action === 'ModifySecurityPolicy') {
+            simCustomRules = reqBody?.SecurityPolicy?.CustomRules?.Rules || []
+            edgeBlockedSet.forEach((v) => {
+              if (!v.startsWith('cf:')) edgeBlockedSet.delete(v)
+            })
+            const managed = simCustomRules.find((r: any) => r.Name === 'LightShield_AutoBlock')
+            const m = String(managed?.Condition || '').match(/in\s*\[([^\]]*)\]/i)
+            if (m) {
+              for (const ip of m[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)) {
+                edgeBlockedSet.add(ip)
+              }
             }
           }
           return {

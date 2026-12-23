@@ -127,12 +127,71 @@ async function callEdgeOneApi(eoCfg, action, bodyObj, fetcher = globalThis.fetch
   return { ok: true, provider: 'edgeone', data: data?.Response || {} }
 }
 
+export function extractIpsFromEdgeOneCondition(condition = '') {
+  const m = String(condition || '').match(/in\s*\[([^\]]*)\]/i)
+  if (!m) return []
+  return m[1]
+    .split(',')
+    .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+    .filter(Boolean)
+}
+
+export function buildEdgeOneIpCondition(ips = []) {
+  const clean = Array.from(new Set(ips.map((x) => String(x || '').trim()).filter(Boolean)))
+  if (!clean.length) return ''
+  return `\${http.request.ip} in [${clean.map((ip) => `'${ip}'`).join(', ')}]`
+}
+
+function buildEdgeOnePolicyEntityBody(eoCfg) {
+  const entity = String(eoCfg?.entity || 'ZoneDefaultPolicy').trim()
+  const host = String(eoCfg?.host || '').trim()
+  if (entity === 'Host' && host) {
+    return { ZoneId: String(eoCfg.zoneId).trim(), Entity: 'Host', Host: host }
+  }
+  return { ZoneId: String(eoCfg.zoneId).trim(), Entity: 'ZoneDefaultPolicy' }
+}
+
 export async function testEdgeOneConnection(eoCfg, fetcher = globalThis.fetch) {
-  if (!eoCfg?.secretId || !eoCfg?.secretKey || !eoCfg?.zoneId || !eoCfg?.groupId) {
+  const syncMode = String(eoCfg?.syncMode || 'custom-rule')
+  if (!eoCfg?.secretId || !eoCfg?.secretKey || !eoCfg?.zoneId) {
     return {
       ok: false,
       provider: 'edgeone',
-      error: '尚未填寫完整的 EdgeOne SecretId / SecretKey / ZoneId / GroupId。'
+      error: '尚未填寫完整的 EdgeOne SecretId / SecretKey / ZoneId。'
+    }
+  }
+
+  // Free / Basic Plan Mode: Custom Rules via DescribeSecurityPolicy (NO IP Group & NO plan upgrade required!)
+  if (syncMode === 'custom-rule') {
+    const res = await callEdgeOneApi(
+      eoCfg,
+      'DescribeSecurityPolicy',
+      buildEdgeOnePolicyEntityBody(eoCfg),
+      fetcher
+    )
+    if (!res.ok) return res
+    const rules = res.data?.SecurityPolicy?.CustomRules?.Rules || []
+    const ruleName = String(eoCfg.ruleName || 'LightShield_AutoBlock').trim()
+    const managed = rules.find((r) => String(r?.Name || '') === ruleName)
+    const ips = managed ? extractIpsFromEdgeOneCondition(managed.Condition) : []
+    return {
+      ok: true,
+      provider: 'edgeone',
+      syncMode: 'custom-rule',
+      zoneId: eoCfg.zoneId,
+      ruleName,
+      totalCustomRules: rules.length,
+      edgeIpCount: ips.length,
+      messageZh: `EdgeOne 免費／基礎版（自定義規則模式）連線成功！目前站點共有 ${rules.length} 條自定義規則，光盾封鎖規則「${ruleName}」內含 ${ips.length} 個邊緣 IP（無需升級 IP Group 方案）。`
+    }
+  }
+
+  // Enterprise / Pro Plan Mode: Security IP Group
+  if (!eoCfg?.groupId) {
+    return {
+      ok: false,
+      provider: 'edgeone',
+      error: 'IP 群組模式需填寫數字 GroupId（若為免費／基礎版請切換為「自定義規則模式」免升級）。'
     }
   }
   const res = await callEdgeOneApi(
@@ -152,6 +211,7 @@ export async function testEdgeOneConnection(eoCfg, fetcher = globalThis.fetch) {
   return {
     ok: true,
     provider: 'edgeone',
+    syncMode: 'ip-group',
     zoneId: eoCfg.zoneId,
     groupId: Number(eoCfg.groupId),
     groupName,
@@ -163,6 +223,75 @@ export async function testEdgeOneConnection(eoCfg, fetcher = globalThis.fetch) {
 export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fetch) {
   const cleanIps = (Array.isArray(ips) ? ips : [ips]).map((x) => String(x || '').trim()).filter(Boolean)
   if (!cleanIps.length) return { ok: true, provider: 'edgeone', skipped: true }
+
+  const syncMode = String(eoCfg?.syncMode || 'custom-rule')
+
+  // Free / Basic Plan Mode: safely read-modify-write ONE dedicated CustomRule (`LightShield_AutoBlock`)
+  // while keeping ALL user's other CustomRules 100% untouched!
+  if (syncMode === 'custom-rule') {
+    const entityBody = buildEdgeOnePolicyEntityBody(eoCfg)
+    const descRes = await callEdgeOneApi(eoCfg, 'DescribeSecurityPolicy', entityBody, fetcher)
+    if (!descRes.ok) return descRes
+
+    const existingRules = Array.isArray(descRes.data?.SecurityPolicy?.CustomRules?.Rules)
+      ? descRes.data.SecurityPolicy.CustomRules.Rules
+      : []
+    const ruleName = String(eoCfg.ruleName || 'LightShield_AutoBlock').trim()
+    const idx = existingRules.findIndex((r) => String(r?.Name || '') === ruleName)
+    const currentIps = idx >= 0 ? extractIpsFromEdgeOneCondition(existingRules[idx]?.Condition) : []
+
+    let nextIps
+    if (mode === 'append') {
+      nextIps = Array.from(new Set([...currentIps, ...cleanIps])).slice(0, 100)
+    } else {
+      const removeSet = new Set(cleanIps)
+      nextIps = currentIps.filter((ip) => !removeSet.has(ip))
+    }
+
+    const nextRules = existingRules.filter((r) => String(r?.Name || '') !== ruleName)
+    if (nextIps.length > 0) {
+      const prevRule = idx >= 0 ? existingRules[idx] : {}
+      const updatedRule = {
+        ...(prevRule?.Id ? { Id: prevRule.Id } : {}),
+        Name: ruleName,
+        Condition: buildEdgeOneIpCondition(nextIps),
+        Action: { Name: 'Deny' },
+        Enabled: 'on',
+        RuleType: prevRule?.RuleType || 'BasicAccessRule',
+        Priority: Number(prevRule?.Priority || 50)
+      }
+      nextRules.unshift(updatedRule)
+    }
+
+    const modRes = await callEdgeOneApi(
+      eoCfg,
+      'ModifySecurityPolicy',
+      {
+        ...entityBody,
+        SecurityPolicy: {
+          CustomRules: {
+            Rules: nextRules
+          }
+        }
+      },
+      fetcher
+    )
+    if (!modRes.ok) return modRes
+    return {
+      ok: true,
+      provider: 'edgeone',
+      syncMode: 'custom-rule',
+      mode,
+      count: cleanIps.length,
+      totalEdgeIps: nextIps.length,
+      messageZh:
+        mode === 'append'
+          ? `EdgeOne 自定義規則「${ruleName}」已新增邊緣封鎖 ${cleanIps.join(', ')}（累計 ${nextIps.length} IP，免升級方案）`
+          : `EdgeOne 自定義規則「${ruleName}」已移除解封 ${cleanIps.join(', ')}（剩餘 ${nextIps.length} IP）`
+    }
+  }
+
+  // Enterprise / Pro Plan Mode: Security IP Group
   const res = await callEdgeOneApi(
     eoCfg,
     'ModifySecurityIPGroup',
@@ -181,6 +310,7 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
   return {
     ok: true,
     provider: 'edgeone',
+    syncMode: 'ip-group',
     mode,
     count: cleanIps.length,
     messageZh:
@@ -366,8 +496,12 @@ export class EdgeWafStore {
           partial.edgeone?.enabled !== undefined
             ? Boolean(partial.edgeone.enabled)
             : Boolean(prev.edgeone?.enabled),
-        endpoint: String(partial.edgeone?.endpoint || prev.edgeone?.endpoint || 'teo.tencentcloudapi.com').trim(),
+        syncMode: String(partial.edgeone?.syncMode || prev.edgeone?.syncMode || 'custom-rule').trim(),
+        endpoint: String(partial.edgeone?.endpoint || prev.edgeone?.endpoint || 'teo.intl.tencentcloudapi.com').trim(),
         zoneId: String(partial.edgeone?.zoneId ?? prev.edgeone?.zoneId ?? '').trim(),
+        entity: String(partial.edgeone?.entity || prev.edgeone?.entity || 'ZoneDefaultPolicy').trim(),
+        host: String(partial.edgeone?.host ?? prev.edgeone?.host ?? '').trim(),
+        ruleName: String(partial.edgeone?.ruleName || prev.edgeone?.ruleName || 'LightShield_AutoBlock').trim(),
         groupId: String(partial.edgeone?.groupId ?? prev.edgeone?.groupId ?? '').trim(),
         groupName: String(partial.edgeone?.groupName || prev.edgeone?.groupName || 'light-shield-blocklist').trim(),
         // Blank secret input preserves existing saved secret (unless explicit clear)
@@ -400,10 +534,17 @@ export class EdgeWafStore {
     const eoSecretId = stored.edgeone?.secretId || envCfg.edgeoneSecretId || ''
     const eoSecretKey = stored.edgeone?.secretKey || envCfg.edgeoneSecretKey || ''
     const eoZoneId = stored.edgeone?.zoneId || envCfg.edgeoneZoneId || ''
+    const eoSyncMode = stored.edgeone?.syncMode || (envCfg.edgeoneIpGroupId ? 'ip-group' : 'custom-rule')
+    const eoEntity = stored.edgeone?.entity || 'ZoneDefaultPolicy'
+    const eoHost = stored.edgeone?.host || ''
+    const eoRuleName = stored.edgeone?.ruleName || 'LightShield_AutoBlock'
     const eoGroupId = stored.edgeone?.groupId || envCfg.edgeoneIpGroupId || ''
     const eoGroupName = stored.edgeone?.groupName || envCfg.edgeoneIpGroupName || 'light-shield-blocklist'
-    const eoEndpoint = stored.edgeone?.endpoint || envCfg.edgeoneEndpoint || 'teo.tencentcloudapi.com'
-    const eoReady = Boolean(eoSecretId && eoSecretKey && eoZoneId && eoGroupId)
+    const eoEndpoint = stored.edgeone?.endpoint || envCfg.edgeoneEndpoint || 'teo.intl.tencentcloudapi.com'
+    const eoReady =
+      eoSyncMode === 'ip-group'
+        ? Boolean(eoSecretId && eoSecretKey && eoZoneId && eoGroupId)
+        : Boolean(eoSecretId && eoSecretKey && eoZoneId)
     const eoEnabled = stored.edgeone?.enabled !== undefined ? Boolean(stored.edgeone.enabled) : eoReady
 
     const cfApiToken = stored.cloudflare?.apiToken || envCfg.cfApiToken || ''
@@ -423,8 +564,12 @@ export class EdgeWafStore {
       edgeone: {
         enabled: eoEnabled,
         configured: eoReady,
+        syncMode: eoSyncMode,
         endpoint: eoEndpoint,
         zoneId: eoZoneId,
+        entity: eoEntity,
+        host: eoHost,
+        ruleName: eoRuleName,
         groupId: eoGroupId,
         groupName: eoGroupName,
         secretId: eoSecretId,
@@ -448,8 +593,12 @@ export class EdgeWafStore {
       edgeone: {
         enabled: eff.edgeone.enabled,
         configured: eff.edgeone.configured,
+        syncMode: eff.edgeone.syncMode,
         endpoint: eff.edgeone.endpoint,
         zoneId: eff.edgeone.zoneId,
+        entity: eff.edgeone.entity,
+        host: eff.edgeone.host,
+        ruleName: eff.edgeone.ruleName,
         groupId: eff.edgeone.groupId,
         groupName: eff.edgeone.groupName,
         secretIdMasked: maskSecret(eff.edgeone.secretId),

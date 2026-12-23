@@ -1041,10 +1041,11 @@ test('Phase 5 Edge WAF Sync signs Tencent Cloud EdgeOne TC3-HMAC-SHA256, syncs b
       autoSyncOnBlock: true,
       edgeone: {
         enabled: true,
+        syncMode: 'custom-rule',
         endpoint: 'teo.intl.tencentcloudapi.com',
         zoneId: 'zone-abc123',
-        groupId: '42',
-        groupName: 'light-shield-blocklist',
+        entity: 'ZoneDefaultPolicy',
+        ruleName: 'LightShield_AutoBlock',
         secretId: 'AKID_UNIT_TEST',
         secretKey: 'SECRET_UNIT_TEST'
       },
@@ -1060,17 +1061,32 @@ test('Phase 5 Edge WAF Sync signs Tencent Cloud EdgeOne TC3-HMAC-SHA256, syncs b
     assert.ok(!JSON.stringify(safeCfg).includes('SECRET_UNIT_TEST'))
     assert.ok(!JSON.stringify(safeCfg).includes('cf-token-unit-test'))
 
+    let eoRules = [
+      { Name: 'KeepMyExistingRule', Enabled: 'on', Condition: "${http.request.uri.path} eq '/keep'", Action: { Name: 'Deny' } }
+    ]
     const eoSet = new Set()
     const cfMap = new Map()
     const mockFetcher = async (url, init) => {
       const u = String(url)
       const body = init?.body ? JSON.parse(String(init.body)) : {}
       if (u.includes('tencentcloudapi.com')) {
-        assert.equal(init.headers['X-TC-Action'], 'ModifySecurityIPGroup')
-        assert.equal(body.IPGroup.GroupId, 42)
-        for (const ip of body.IPGroup.Content) {
-          if (body.Mode === 'append') eoSet.add(ip)
-          if (body.Mode === 'remove') eoSet.delete(ip)
+        const action = init.headers['X-TC-Action']
+        if (action === 'DescribeSecurityPolicy') {
+          return { ok: true, status: 200, json: async () => ({ Response: { SecurityPolicy: { CustomRules: { Rules: eoRules } } } }) }
+        }
+        assert.equal(action, 'ModifySecurityPolicy')
+        eoRules = body.SecurityPolicy.CustomRules.Rules
+        // Must NEVER wipe user's pre-existing custom rules!
+        assert.ok(eoRules.some((r) => r.Name === 'KeepMyExistingRule'))
+        eoSet.clear()
+        const managed = eoRules.find((r) => r.Name === 'LightShield_AutoBlock')
+        if (managed) {
+          const m = String(managed.Condition || '').match(/in\s*\[([^\]]*)\]/i)
+          if (m) {
+            for (const ip of m[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)) {
+              eoSet.add(ip)
+            }
+          }
         }
         return { ok: true, status: 200, json: async () => ({ Response: { RequestId: 'req-1' } }) }
       }

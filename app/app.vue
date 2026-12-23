@@ -182,8 +182,12 @@ const edgeGuideTab = ref<'edgeone' | 'cloudflare'>('edgeone')
 const edgeForm = reactive({
   autoSyncOnBlock: true,
   edgeoneEnabled: false,
+  edgeoneSyncMode: 'custom-rule' as 'custom-rule' | 'ip-group',
   edgeoneEndpoint: 'teo.intl.tencentcloudapi.com',
   edgeoneZoneId: '',
+  edgeoneEntity: 'ZoneDefaultPolicy' as 'ZoneDefaultPolicy' | 'Host',
+  edgeoneHost: '',
+  edgeoneRuleName: 'LightShield_AutoBlock',
   edgeoneGroupId: '',
   edgeoneGroupName: 'light-shield-blocklist',
   edgeoneSecretId: '',
@@ -577,8 +581,12 @@ async function refreshEdgeWaf() {
   if (cfg) {
     edgeForm.autoSyncOnBlock = Boolean(cfg.autoSyncOnBlock)
     edgeForm.edgeoneEnabled = Boolean(cfg.edgeone?.enabled)
+    edgeForm.edgeoneSyncMode = cfg.edgeone?.syncMode === 'ip-group' ? 'ip-group' : 'custom-rule'
     edgeForm.edgeoneEndpoint = cfg.edgeone?.endpoint || 'teo.intl.tencentcloudapi.com'
     edgeForm.edgeoneZoneId = cfg.edgeone?.zoneId || ''
+    edgeForm.edgeoneEntity = cfg.edgeone?.entity === 'Host' ? 'Host' : 'ZoneDefaultPolicy'
+    edgeForm.edgeoneHost = cfg.edgeone?.host || ''
+    edgeForm.edgeoneRuleName = cfg.edgeone?.ruleName || 'LightShield_AutoBlock'
     edgeForm.edgeoneGroupId = cfg.edgeone?.groupId || ''
     edgeForm.edgeoneGroupName = cfg.edgeone?.groupName || 'light-shield-blocklist'
     edgeForm.cfEnabled = Boolean(cfg.cloudflare?.enabled)
@@ -597,8 +605,12 @@ async function saveEdgeWafConfig() {
         autoSyncOnBlock: edgeForm.autoSyncOnBlock,
         edgeone: {
           enabled: edgeForm.edgeoneEnabled,
+          syncMode: edgeForm.edgeoneSyncMode,
           endpoint: edgeForm.edgeoneEndpoint,
           zoneId: edgeForm.edgeoneZoneId.trim(),
+          entity: edgeForm.edgeoneEntity,
+          host: edgeForm.edgeoneHost.trim(),
+          ruleName: edgeForm.edgeoneRuleName.trim() || 'LightShield_AutoBlock',
           groupId: edgeForm.edgeoneGroupId.trim(),
           groupName: edgeForm.edgeoneGroupName.trim() || 'light-shield-blocklist',
           secretId: edgeForm.edgeoneSecretId.trim(),
@@ -5121,8 +5133,8 @@ onUnmounted(() => {
             <div class="panel">
               <div class="panel-head">
                 <div>
-                  <h2>騰訊雲 EdgeOne（TEO 邊緣安全 IP 群組）</h2>
-                  <p class="muted small">使用官方 TC3-HMAC-SHA256 簽章，直接同步 `aieco.hk` 等 EdgeOne 站點 IP 群組。</p>
+                  <h2>騰訊雲 EdgeOne（免升級方案 · 支援免費／基礎版）</h2>
+                  <p class="muted small">預設使用「自定義規則模式」，直接以 API 管理 <code>LightShield_AutoBlock</code>，<strong>完全不需要升級買 IP Group 方案！</strong></p>
                 </div>
                 <label class="check-label">
                   <input v-model="edgeForm.edgeoneEnabled" type="checkbox" />
@@ -5131,6 +5143,13 @@ onUnmounted(() => {
               </div>
 
               <div class="form-grid">
+                <label class="field span2">
+                  <span>同步模式（免費／基礎版請保持預設「自定義規則」）</span>
+                  <select v-model="edgeForm.edgeoneSyncMode" class="input">
+                    <option value="custom-rule">✅ 免費／基礎版：自定義規則模式（免升級、免建 IP Group、全自動建立）</option>
+                    <option value="ip-group">進階／企業版：安全 IP 群組模式（需已開通 IP Group 功能）</option>
+                  </select>
+                </label>
                 <label class="field span2">
                   <span>API 端點（依你騰訊雲帳號版本選擇）</span>
                   <select v-model="edgeForm.edgeoneEndpoint" class="input mono">
@@ -5142,14 +5161,33 @@ onUnmounted(() => {
                   <span>站點 Zone ID</span>
                   <input v-model="edgeForm.edgeoneZoneId" placeholder="例如 zone-2xxxxxxx" class="input mono" />
                 </label>
-                <label class="field">
-                  <span>安全 IP 群組 Group ID（純數字）</span>
-                  <input v-model="edgeForm.edgeoneGroupId" placeholder="例如 67" class="input mono" />
-                </label>
-                <label class="field span2">
-                  <span>IP 群組名稱（與控制台一致）</span>
-                  <input v-model="edgeForm.edgeoneGroupName" placeholder="light-shield-blocklist" class="input mono" />
-                </label>
+                <template v-if="edgeForm.edgeoneSyncMode === 'custom-rule'">
+                  <label class="field">
+                    <span>套用範圍</span>
+                    <select v-model="edgeForm.edgeoneEntity" class="input">
+                      <option value="ZoneDefaultPolicy">全站點默認策略（一次保護全部子網域）</option>
+                      <option value="Host">指定單一子網域（Host）</option>
+                    </select>
+                  </label>
+                  <label v-if="edgeForm.edgeoneEntity === 'Host'" class="field span2">
+                    <span>指定子網域 Host</span>
+                    <input v-model="edgeForm.edgeoneHost" placeholder="例如 www.aieco.hk" class="input mono" />
+                  </label>
+                  <label class="field span2">
+                    <span>光盾專屬規則名稱（系統會自動建立，不碰你其他既有規則）</span>
+                    <input v-model="edgeForm.edgeoneRuleName" placeholder="LightShield_AutoBlock" class="input mono" />
+                  </label>
+                </template>
+                <template v-else>
+                  <label class="field">
+                    <span>安全 IP 群組 Group ID（純數字）</span>
+                    <input v-model="edgeForm.edgeoneGroupId" placeholder="例如 67" class="input mono" />
+                  </label>
+                  <label class="field span2">
+                    <span>IP 群組名稱（與控制台一致）</span>
+                    <input v-model="edgeForm.edgeoneGroupName" placeholder="light-shield-blocklist" class="input mono" />
+                  </label>
+                </template>
                 <label class="field">
                   <span>
                     CAM SecretId
@@ -5244,35 +5282,29 @@ onUnmounted(() => {
             </div>
 
             <div v-if="edgeGuideTab === 'edgeone'" class="p4-guide-box" style="margin-top: 0;">
-              <div class="p4-guide-title">🚀 騰訊雲 EdgeOne 4 步接通教學（以你的 aieco.hk 為例）</div>
-              <div class="p4-guide-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+              <div class="p4-guide-title">🚀 騰訊雲 EdgeOne 免費／基礎版 3 步接通教學（免升級方案、免建 IP Group！）</div>
+              <div class="p4-guide-grid">
                 <div class="p4-guide-step">
                   <strong>第 1 步：複製站點 Zone ID</strong>
                   <p class="small muted">
-                    登入騰訊雲 EdgeOne 控制台 → 點進 <code>aieco.hk</code> → 在站點概覽頁複製 <strong>Zone ID</strong>（格式如 <code>zone-2xxxxxxx</code>），貼進上方「站點 Zone ID」。
+                    登入騰訊雲 EdgeOne 控制台 → 點進 <code>aieco.hk</code> → 在站點概覽頁複製 <strong>Zone ID</strong>（格式如 <code>zone-2xxxxxxx</code>），貼進上方「站點 Zone ID」。<strong>完全不用去建 IP Group！</strong>
                   </p>
                 </div>
                 <div class="p4-guide-step">
-                  <strong>第 2 步：建 1 個 IP 群組並掛上「攔截 403」規則</strong>
-                  <p class="small muted">
-                    到 <strong>Web 防護 → 自訂規則 → IP 群組</strong>，新建群組取名 <code>light-shield-blocklist</code>（先放一個演練 IP 如 <code>192.0.2.1</code>），記下它的數字 <strong>Group ID</strong>；再到自訂規則新增 1 條：「<strong>來源 IP 屬於 <code>light-shield-blocklist</code> → 動作選 攔截（403）</strong>」。
-                  </p>
-                </div>
-                <div class="p4-guide-step">
-                  <strong>第 3 步：建立最小權限 CAM API 金鑰</strong>
+                  <strong>第 2 步：建立 CAM API 金鑰</strong>
                   <p class="small muted">
                     到騰訊雲 <strong>存取管理 (CAM) → 使用者 → 新建自訂子帳號</strong>（僅勾「程式存取」），只授予 <code>QcloudTEOFullAccess</code> 權限，複製產生的 <strong>SecretId</strong> 與 <strong>SecretKey</strong> 貼進上方表單。
                   </p>
                 </div>
                 <div class="p4-guide-step">
-                  <strong>第 4 步：儲存並按「🔌 測試 EdgeOne 連線」</strong>
+                  <strong>第 3 步：儲存並按「🔌 測試 EdgeOne 連線」</strong>
                   <p class="small muted">
-                    帳號是國際版選 <code>teo.intl.tencentcloudapi.com</code>、中國站選 <code>teo.tencentcloudapi.com</code> → 按 <strong>💾 儲存設定</strong> → 按 <strong>🔌 測試 EdgeOne 連線</strong> 顯示綠色「連線成功」就完成！之後每次封鎖／解封都會即時雙向同步！
+                    同步模式保持預設「<strong>✅ 自定義規則模式</strong>」、勾選「啟用 EdgeOne 同步」→ 按 <strong>💾 儲存設定</strong> → 按 <strong>🔌 測試 EdgeOne 連線</strong> 亮綠燈就搞定！Light Shield 會自動建立並維護 <code>LightShield_AutoBlock</code> 規則，絕不覆蓋你原本的其他規則！
                   </p>
                 </div>
               </div>
               <div class="p4-guide-oneliner">
-                💡 <strong>一句話記住：</strong>建好 1 個 IP 群組掛上 403 規則 → 填進 ZoneId / GroupId / 金鑰 → 按測試連線變綠燈後，以後按「封鎖／解封」連 CDN 快取首頁都一起 403／恢復 200！
+                💡 <strong>一句話記住：</strong>免升級方案！只要填 <strong>Zone ID ＋ SecretId ＋ SecretKey</strong> → 按測試連線變綠燈，以後封鎖／解封會全自動更新 EdgeOne 自定義規則，連快取首頁都直接 403！
               </div>
             </div>
 
