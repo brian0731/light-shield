@@ -273,6 +273,7 @@ function buildMonitorTelemetry(
         breachSuspected: Boolean(ev.breachSuspected),
         breachReasonZh: ev.breachReasonZh || '',
         autoVirtualPatch: ev.autoVirtualPatch || null,
+        manifold5d: ev.manifold5d || null,
         geoLabel: geo?.label || '',
         geoLat: geo?.resolved && typeof geo.lat === 'number' ? geo.lat : null,
         geoLon: geo?.resolved && typeof geo.lon === 'number' ? geo.lon : null,
@@ -286,6 +287,42 @@ function buildMonitorTelemetry(
 
   const peakHourCount = Math.max(0, ...buckets.map((b) => b.blocked + b.queued))
 
+  // Phase 2: 5D Orthogonal Manifold Summary across visible events
+  const scoredEvents = events.filter((e) => e?.manifold5d && typeof e.manifold5d.totalScore === 'number')
+  let topManifoldEvent: any = null
+  let sum5d = 0
+  let critical5dCount = 0
+  let elevated5dCount = 0
+  for (const e of scoredEvents) {
+    const sc = Number(e.manifold5d.totalScore || 0)
+    sum5d += sc
+    if (sc >= 70) critical5dCount++
+    else if (sc >= 40) elevated5dCount++
+    if (!topManifoldEvent || sc > Number(topManifoldEvent.manifold5d?.totalScore || 0)) {
+      topManifoldEvent = e
+    }
+  }
+  const manifoldSummary = {
+    scoredCount: scoredEvents.length,
+    avgScore: scoredEvents.length > 0 ? Math.round(sum5d / scoredEvents.length) : 0,
+    peakScore: topManifoldEvent ? Number(topManifoldEvent.manifold5d?.totalScore || 0) : 0,
+    criticalCount: critical5dCount,
+    elevatedCount: elevated5dCount,
+    spotlight: topManifoldEvent
+      ? {
+          id: topManifoldEvent.id,
+          ip: topManifoldEvent.ip,
+          path: topManifoldEvent.path,
+          timestamp: topManifoldEvent.timestamp,
+          category:
+            topManifoldEvent.matchedRules?.[0]?.category ||
+            topManifoldEvent.aiAnalysis?.attackType ||
+            '5D 行為樣本',
+          manifold5d: topManifoldEvent.manifold5d
+        }
+      : null
+  }
+
   return {
     totalThreats,
     peakHourCount,
@@ -297,6 +334,7 @@ function buildMonitorTelemetry(
     categories,
     topAttackers,
     liveFeed,
+    manifoldSummary,
     threatMap: {
       serverNode: {
         label: 'Hong Kong Origin Node',

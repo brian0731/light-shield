@@ -3,6 +3,7 @@ import { getGeoCache, getShieldStore } from '../utils/getStore'
 import { getShieldConfig } from '../utils/runtimeConfig'
 import { analyzeWithDify } from '../utils/difyClient.mjs'
 import {
+  getIpOffenderHistory,
   listActiveDefenseIntel,
   listVirtualPatches,
   persistApprovalToDb,
@@ -13,6 +14,7 @@ import {
   setVirtualPatchStatus,
   upsertVirtualPatchRule
 } from '../utils/prismaDb'
+import { evaluateManifold5D } from '../utils/manifold5dEngine.mjs'
 import { evaluateLayer1, parseAllowlist } from '../utils/shieldCore.mjs'
 import { matchVirtualPatchForIntrusion } from '../utils/virtualPatchEngine.mjs'
 
@@ -23,10 +25,14 @@ export default defineEventHandler(async (event) => {
   const geoCache = getGeoCache()
 
   const allowlist = parseAllowlist(config.adminAllowlistIps)
-  const activeIntel = await listActiveDefenseIntel()
+  const targetIp = String(body?.ip || '203.0.113.45').trim()
+  const [activeIntel, offenderHistory] = await Promise.all([
+    listActiveDefenseIntel(),
+    getIpOffenderHistory(targetIp, store)
+  ])
   const evaluation = evaluateLayer1(
     {
-      ip: body?.ip || '203.0.113.45',
+      ip: targetIp,
       method: body?.method || 'GET',
       path: body?.path || '/',
       userAgent: body?.userAgent || '',
@@ -39,6 +45,56 @@ export default defineEventHandler(async (event) => {
     },
     { allowlist, dynamicIntel: activeIntel }
   )
+
+  // Phase 2: Orthogonal 5D Behavior Scoring Engine (D1-D5, 0-100)
+  const manifold5d = evaluateManifold5D(
+    {
+      ip: evaluation.ip,
+      method: evaluation.method,
+      path: evaluation.path,
+      userAgent: evaluation.userAgent,
+      payload: evaluation.payload,
+      httpStatus: evaluation.httpStatus
+    },
+    { offenderHistory }
+  )
+
+  // Fuse Phase 2 5D manifold escalation cleanly with Layer 1 while strictly protecting admin allowlist
+  if (manifold5d.tier === 'CRITICAL_MANIFOLD') {
+    evaluation.matchedRules.unshift({
+      id: 'manifold_5d_critical',
+      category: `5D 高維正交異常（${manifold5d.totalScore}/100）`,
+      severity: 'CRITICAL',
+      confidence: 'CLEAR',
+      remediationZh: '來源於多維行為空間突破 70 分臨界線（混淆／橫掃／節奏／跨生態系／累犯），建議封鎖並檢視 5D 雷達證據。'
+    })
+    evaluation.needsAiAnalysis = true
+    if (evaluation.severity !== 'CRITICAL') evaluation.severity = 'CRITICAL'
+    if (evaluation.hybridAction === 'ALLOW' || evaluation.hybridAction === 'QUEUE_FOR_NODE0') {
+      if (!evaluation.isAllowlisted) {
+        evaluation.decision = 'DENY'
+        evaluation.hybridAction = 'AUTO_TEMP_BLOCK'
+        evaluation.reasonZh = manifold5d.summaryZh
+      } else {
+        evaluation.decision = 'ASK'
+        evaluation.hybridAction = 'QUEUE_FOR_NODE0'
+        evaluation.reasonZh = `5D 高維總分 ${manifold5d.totalScore}/100，但來源位於 0 號節點白名單（防鎖死），改列待簽核。`
+      }
+    }
+  } else if (manifold5d.tier === 'ELEVATED' && evaluation.hybridAction === 'ALLOW') {
+    evaluation.matchedRules.unshift({
+      id: 'manifold_5d_elevated',
+      category: `5D 高維警戒（${manifold5d.totalScore}/100）`,
+      severity: 'HIGH',
+      confidence: 'SUSPICIOUS',
+      remediationZh: '5D 行為評分進入 40–69 警戒區，已送 Dify AI 複判並排入 0 號節點簽核。'
+    })
+    evaluation.needsAiAnalysis = true
+    if (evaluation.severity === 'LOW' || evaluation.severity === 'MEDIUM') evaluation.severity = 'HIGH'
+    evaluation.decision = 'ASK'
+    evaluation.hybridAction = 'QUEUE_FOR_NODE0'
+    evaluation.reasonZh = manifold5d.summaryZh
+  }
 
   // Layer 2: Only invoke Dify AI when Layer 1 or DB CVE rule flags anomaly (saves tokens!)
   const aiAnalysis = evaluation.needsAiAnalysis
@@ -64,6 +120,7 @@ export default defineEventHandler(async (event) => {
     id: eventId,
     timestamp,
     ...evaluation,
+    manifold5d,
     aiAnalysis
   }
   store.recordEvent(record)

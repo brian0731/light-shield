@@ -37,12 +37,15 @@ model SecurityEvent {
   aiRecommendedAction String   @default("") @db.VarChar(64)
   remediationZh       String   @default("") @db.Text
   triTransparentJson  String   @default("") @db.Text
+  manifoldScore       Int      @default(0)
+  manifoldJson        String   @default("") @db.Text
   createdAt           DateTime @default(now())
 
   @@index([timestamp])
   @@index([ip, timestamp])
   @@index([isTest, severity])
   @@index([category])
+  @@index([manifoldScore])
 }
 
 /// Lifecycle log of temporary, manual, and permanent IP blocks synced to Nginx

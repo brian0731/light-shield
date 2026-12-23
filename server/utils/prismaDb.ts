@@ -511,39 +511,54 @@ export async function persistSecurityEventToDb(record: any, geo?: any) {
       record.aiAnalysis?.attackType ||
       '一般流量'
 
-    await prisma.securityEvent.upsert({
-      where: { eventId: String(record.id) },
-      update: {},
-      create: {
-        eventId: String(record.id),
-        timestamp: record.timestamp ? new Date(record.timestamp) : new Date(),
-        ip: String(record.ip || '0.0.0.0').slice(0, 64),
-        method: String(record.method || 'GET').slice(0, 16),
-        path: String(record.path || '/').slice(0, 512),
-        userAgent: String(record.userAgent || '').slice(0, 512),
-        payload: String(record.payload || ''),
-        source: String(record.source || 'http').slice(0, 64),
-        isTest: Boolean(record.isTest),
-        severity: String(record.severity || 'LOW').slice(0, 16),
-        decision: String(record.decision || 'ALLOW').slice(0, 16),
-        hybridAction: String(record.hybridAction || 'ALLOW').slice(0, 32),
-        category: String(category).slice(0, 128),
-        matchedRuleIds,
-        matchedCveIds,
-        reasonZh: String(record.reasonZh || ''),
-        geoCountry: String(geo?.country || '').slice(0, 64),
-        geoCity: String(geo?.city || '').slice(0, 64),
-        geoLat: typeof geo?.lat === 'number' ? geo.lat : null,
-        geoLon: typeof geo?.lon === 'number' ? geo.lon : null,
-        geoIsp: String(geo?.isp || '').slice(0, 128),
-        aiProvider: String(record.aiAnalysis?.provider || '').slice(0, 64),
-        aiConnected: Boolean(record.aiAnalysis?.connected),
-        aiSummaryZh: String(record.aiAnalysis?.aiSummaryZh || ''),
-        aiRecommendedAction: String(record.aiAnalysis?.recommendedAction || '').slice(0, 64),
-        remediationZh: String(record.aiAnalysis?.remediationZh || ''),
-        triTransparentJson: JSON.stringify(record.triTransparent || {})
-      }
-    })
+    const baseCreate = {
+      eventId: String(record.id),
+      timestamp: record.timestamp ? new Date(record.timestamp) : new Date(),
+      ip: String(record.ip || '0.0.0.0').slice(0, 64),
+      method: String(record.method || 'GET').slice(0, 16),
+      path: String(record.path || '/').slice(0, 512),
+      userAgent: String(record.userAgent || '').slice(0, 512),
+      payload: String(record.payload || ''),
+      source: String(record.source || 'http').slice(0, 64),
+      isTest: Boolean(record.isTest),
+      severity: String(record.severity || 'LOW').slice(0, 16),
+      decision: String(record.decision || 'ALLOW').slice(0, 16),
+      hybridAction: String(record.hybridAction || 'ALLOW').slice(0, 32),
+      category: String(category).slice(0, 128),
+      matchedRuleIds,
+      matchedCveIds,
+      reasonZh: String(record.reasonZh || ''),
+      geoCountry: String(geo?.country || '').slice(0, 64),
+      geoCity: String(geo?.city || '').slice(0, 64),
+      geoLat: typeof geo?.lat === 'number' ? geo.lat : null,
+      geoLon: typeof geo?.lon === 'number' ? geo.lon : null,
+      geoIsp: String(geo?.isp || '').slice(0, 128),
+      aiProvider: String(record.aiAnalysis?.provider || '').slice(0, 64),
+      aiConnected: Boolean(record.aiAnalysis?.connected),
+      aiSummaryZh: String(record.aiAnalysis?.aiSummaryZh || ''),
+      aiRecommendedAction: String(record.aiAnalysis?.recommendedAction || '').slice(0, 64),
+      remediationZh: String(record.aiAnalysis?.remediationZh || ''),
+      triTransparentJson: JSON.stringify(record.triTransparent || {})
+    }
+
+    try {
+      await prisma.securityEvent.upsert({
+        where: { eventId: String(record.id) },
+        update: {},
+        create: {
+          ...baseCreate,
+          manifoldScore: Number(record.manifold5d?.totalScore || 0),
+          manifoldJson: record.manifold5d ? JSON.stringify(record.manifold5d) : ''
+        }
+      })
+    } catch {
+      // Graceful fallback if DB schema has not yet run `npx prisma db push` for Phase 2 columns
+      await prisma.securityEvent.upsert({
+        where: { eventId: String(record.id) },
+        update: {},
+        create: baseCreate
+      })
+    }
     return true
   } catch {
     return false
@@ -924,5 +939,62 @@ export async function queryTimelineEventsFromDb(days = 365) {
   } catch (err: any) {
     lastDbError = err?.message || lastDbError
     return []
+  }
+}
+
+/**
+ * Phase 2 · D5 Persistent Repeat-Offender Memory lookup (MySQL IpBlockRecord + 30d SecurityEvent,
+ * falling back seamlessly to local ShieldStore history when DB is offline).
+ */
+export async function getIpOffenderHistory(ip: string, localStore?: any) {
+  const cleanIp = String(ip || '').trim()
+  if (!cleanIp) return { priorBlocksCount: 0, priorThreats30d: 0 }
+
+  let localBlocks = 0
+  let localThreats = 0
+  if (localStore) {
+    try {
+      const st = localStore.loadState()
+      if (st?.tempBlocks?.[cleanIp] && !st.tempBlocks[cleanIp].isTest) localBlocks++
+      localBlocks += (st?.blockHistory || []).filter((b: any) => b?.ip === cleanIp && !b?.isTest).length
+      const cutoff30d = Date.now() - 30 * 86_400_000
+      localThreats = (st?.events || []).filter(
+        (e: any) =>
+          e?.ip === cleanIp &&
+          !e?.isTest &&
+          e?.hybridAction !== 'ALLOW' &&
+          Date.parse(e?.timestamp || '') >= cutoff30d
+      ).length
+    } catch {
+      // ignore local read issue
+    }
+  }
+
+  const prisma = await getPrismaClient()
+  if (!prisma) {
+    return { priorBlocksCount: localBlocks, priorThreats30d: localThreats }
+  }
+
+  try {
+    const since30d = new Date(Date.now() - 30 * 86_400_000)
+    const [dbBlocks, dbThreats] = await Promise.all([
+      prisma.ipBlockRecord.count({
+        where: { ip: cleanIp, isTest: false }
+      }),
+      prisma.securityEvent.count({
+        where: {
+          ip: cleanIp,
+          isTest: false,
+          hybridAction: { not: 'ALLOW' },
+          timestamp: { gte: since30d }
+        }
+      })
+    ])
+    return {
+      priorBlocksCount: Math.max(dbBlocks, localBlocks),
+      priorThreats30d: Math.max(dbThreats, localThreats)
+    }
+  } catch {
+    return { priorBlocksCount: localBlocks, priorThreats30d: localThreats }
   }
 }

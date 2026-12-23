@@ -5,6 +5,11 @@ import path from 'node:path'
 import test from 'node:test'
 
 import {
+  ManifoldBehaviorTracker,
+  computeShannonEntropy,
+  evaluateManifold5D
+} from '../server/utils/manifold5dEngine.mjs'
+import {
   CURATED_VIRTUAL_PATCH_TEMPLATES,
   compileVirtualPatchNginx,
   evaluateVirtualPatchesOnRequest,
@@ -746,4 +751,67 @@ test('Breach detection triggers Red Alert ONLY on suspected successful compromis
   )
   assert.equal(adminSsh.decision, 'ALLOW')
   assert.equal(adminSsh.breachSuspected, false)
+})
+
+test('Phase 2 Orthogonal 5D Manifold Engine catches obfuscated multi-ecosystem repeat attackers (>=70) with zero false positives on normal users (<20)', () => {
+  // Verify Shannon entropy helper
+  assert.ok(computeShannonEntropy('aaaaaaaaaa') < 1)
+  assert.ok(computeShannonEntropy('QzpcV2luZG93c1xTeXN0ZW0zMlxjbWQuZXhlJTIwL2MlMjB3aG9hbWk=') > 4.6)
+
+  // Acceptance Criterion #1: Stealth attack with NO static SQLi/RCE keywords (double-encoded + cross-ecosystem + repeat offender) -> >= 70
+  const attackTracker = new ManifoldBehaviorTracker()
+  const baseNow = Date.parse('2026-12-23T03:00:00.000Z')
+  const attackerIp = '203.0.113.222'
+  const reconSteps = [
+    { path: '/wp-login.php?a=1', httpStatus: 404, offsetMs: -24_000 },
+    { path: '/_nuxt/config', httpStatus: 404, offsetMs: -21_000 },
+    { path: '/api/items?q=information_schema_probe', httpStatus: 403, offsetMs: -18_000 },
+    { path: '/backup.sql.bak', httpStatus: 404, offsetMs: -15_000 },
+    { path: '/vendor/phpunit/test.php', httpStatus: 403, offsetMs: -12_000 },
+    { path: '/graphql?op=introspect', httpStatus: 403, offsetMs: -9_000 },
+    {
+      path: '/search?q=%252e%252e%252f%2563%256f%256e%2566&blob=QzpcV2luZG93c1xTeXN0ZW0zMlxjbWQuZXhlJTIwL2MlMjB3aG9hbWklMjZ4PTk4NzY1NDMyMTA=',
+      payload: 'x=\\x73\\x79\\x73\\x74\\x65\\x6d%253b%2569%2564',
+      httpStatus: 403,
+      offsetMs: 0
+    }
+  ]
+  let attackResult = null
+  for (const s of reconSteps) {
+    attackResult = evaluateManifold5D(
+      { ip: attackerIp, method: 'GET', path: s.path, payload: s.payload || '', httpStatus: s.httpStatus },
+      {
+        tracker: attackTracker,
+        offenderHistory: { priorBlocksCount: 2, priorThreats30d: 18 },
+        nowMs: baseNow + s.offsetMs
+      }
+    )
+  }
+  assert.ok(attackResult.totalScore >= 70, `Expected stealth attack >= 70, got ${attackResult.totalScore}`)
+  assert.equal(attackResult.tier, 'CRITICAL_MANIFOLD')
+  assert.equal(attackResult.recommendedAction, 'AUTO_PERMANENT_BLOCK')
+  assert.ok(attackResult.dimensions.d1.score >= 12)
+  assert.ok(attackResult.dimensions.d4.score >= 17)
+  assert.equal(attackResult.dimensions.d5.score, 20)
+
+  // Acceptance Criterion #2: Normal human browsing 20 legitimate pages (200 OK) -> MUST stay < 20 (zero false positives!)
+  const normalTracker = new ManifoldBehaviorTracker()
+  const normalIp = '198.51.100.12'
+  const pages = [
+    '/', '/blog', '/products', '/products/tea-01', '/products/coffee-02',
+    '/about', '/contact', '/faq', '/pricing', '/community',
+    '/blog/healthy-aging', '/blog/energy-storage', '/search?q=tea', '/cart', '/profile',
+    '/orders', '/help', '/terms', '/privacy', '/news'
+  ]
+  let normalResult = null
+  pages.forEach((p, idx) => {
+    const offsetMs = -(pages.length - idx) * 14_000 + (idx % 3) * 3_500
+    normalResult = evaluateManifold5D(
+      { ip: normalIp, method: 'GET', path: p, userAgent: 'Mozilla/5.0 Chrome/131.0', httpStatus: 200 },
+      { tracker: normalTracker, offenderHistory: { priorBlocksCount: 0, priorThreats30d: 0 }, nowMs: baseNow + offsetMs }
+    )
+  })
+  assert.ok(normalResult.totalScore < 20, `Expected normal user < 20, got ${normalResult.totalScore}`)
+  assert.equal(normalResult.tier, 'CLEAN')
+  assert.equal(normalResult.recommendedAction, 'ALLOW')
 })

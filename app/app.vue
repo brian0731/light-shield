@@ -130,6 +130,8 @@ const manualBusy = ref(false)
 const reportBusy = ref(false)
 const intelBusy = ref(false)
 const patchBusy = ref(false)
+const manifoldTestBusy = ref(false)
+const manifoldTestResult = ref<any>(null)
 const patchData = ref<any>(null)
 const showAddPatchForm = ref(false)
 const patchTestResult = ref<any>(null)
@@ -467,6 +469,113 @@ async function runPatchDryTest(preset?: { uri: string; headerName: string; heade
     body: { ...patchTestForm }
   })
 }
+
+async function runManifoldDryRun(preset: 'stealth-attack' | 'normal-user') {
+  manifoldTestBusy.value = true
+  try {
+    manifoldTestResult.value = await $fetch('/api/manifold/test', {
+      method: 'POST',
+      body: { preset }
+    })
+  } finally {
+    manifoldTestBusy.value = false
+  }
+}
+
+function buildRadarGeometry(m5d: any) {
+  const cx = 140
+  const cy = 128
+  const maxR = 82
+  const dims = [
+    { key: 'D1', short: 'D1 語法熵', score: Number(m5d?.dimensions?.d1?.score || 0), info: m5d?.dimensions?.d1 },
+    { key: 'D2', short: 'D2 錯誤拓樸', score: Number(m5d?.dimensions?.d2?.score || 0), info: m5d?.dimensions?.d2 },
+    { key: 'D3', short: 'D3 時序脈衝', score: Number(m5d?.dimensions?.d3?.score || 0), info: m5d?.dimensions?.d3 },
+    { key: 'D4', short: 'D4 跨生態系', score: Number(m5d?.dimensions?.d4?.score || 0), info: m5d?.dimensions?.d4 },
+    { key: 'D5', short: 'D5 累犯記憶', score: Number(m5d?.dimensions?.d5?.score || 0), info: m5d?.dimensions?.d5 }
+  ]
+  const angleFor = (idx: number) => (-90 + idx * 72) * (Math.PI / 180)
+  const ptAt = (idx: number, ratio: number) => {
+    const a = angleFor(idx)
+    return {
+      x: Number((cx + Math.cos(a) * maxR * ratio).toFixed(1)),
+      y: Number((cy + Math.sin(a) * maxR * ratio).toFixed(1))
+    }
+  }
+  const rings = [0.25, 0.5, 0.75, 1].map((r) =>
+    dims.map((_, i) => {
+      const p = ptAt(i, r)
+      return `${p.x},${p.y}`
+    }).join(' ')
+  )
+  const axes = dims.map((d, i) => {
+    const end = ptAt(i, 1)
+    const lbl = ptAt(i, 1.24)
+    const valPt = ptAt(i, Math.max(0.08, Math.min(1, d.score / 20)))
+    return { ...d, end, lbl, valPt }
+  })
+  const dataPolygon = axes.map((a) => `${a.valPt.x},${a.valPt.y}`).join(' ')
+  const totalScore = Number(m5d?.totalScore || 0)
+  const stroke = totalScore >= 70 ? '#ff3b6b' : totalScore >= 40 ? '#f5c451' : '#00ffd5'
+  const fill =
+    totalScore >= 70
+      ? 'rgba(255, 59, 107, 0.28)'
+      : totalScore >= 40
+        ? 'rgba(245, 196, 81, 0.25)'
+        : 'rgba(0, 255, 213, 0.20)'
+  return { cx, cy, rings, axes, dataPolygon, totalScore, stroke, fill }
+}
+
+const activeManifoldDisplay = computed(() => {
+  if (manifoldTestResult.value?.result) {
+    return {
+      sourceLabel: manifoldTestResult.value.labelZh,
+      ip: manifoldTestResult.value.ip,
+      isDryRun: true,
+      passedExpectation: manifoldTestResult.value.passedExpectation,
+      m5d: manifoldTestResult.value.result
+    }
+  }
+  if (selectedTraceEvent.value?.manifold5d) {
+    return {
+      sourceLabel: `已選事件 · ${selectedTraceEvent.value.category}`,
+      ip: selectedTraceEvent.value.ip,
+      isDryRun: false,
+      passedExpectation: null,
+      m5d: selectedTraceEvent.value.manifold5d
+    }
+  }
+  const spot = monitorData.value.manifoldSummary?.spotlight
+  if (spot?.manifold5d) {
+    return {
+      sourceLabel: `實時最高維度威脅 · ${spot.category}`,
+      ip: spot.ip,
+      isDryRun: false,
+      passedExpectation: null,
+      m5d: spot.manifold5d
+    }
+  }
+  return {
+    sourceLabel: '目前尚無 5D 高維異常（基準待機）',
+    ip: '--',
+    isDryRun: false,
+    passedExpectation: null,
+    m5d: {
+      totalScore: 0,
+      tier: 'CLEAN',
+      recommendedAction: 'ALLOW',
+      summaryZh: '所有流量處於 0–39 正常區間；點擊右側乾跑測試可立即驗證 5D 引擎對變種攻擊與正常用戶的鑑別力。',
+      dimensions: {
+        d1: { key: 'D1', labelZh: '混淆與語法熵', score: 0, max: 20, evidenceZh: '基準待機' },
+        d2: { key: 'D2', labelZh: '錯誤與路徑拓樸', score: 0, max: 20, evidenceZh: '基準待機' },
+        d3: { key: 'D3', labelZh: '時序脈衝節奏', score: 0, max: 20, evidenceZh: '基準待機' },
+        d4: { key: 'D4', labelZh: '跨生態系探測', score: 0, max: 20, evidenceZh: '基準待機' },
+        d5: { key: 'D5', labelZh: 'MySQL 累犯記憶', score: 0, max: 20, evidenceZh: '基準待機' }
+      }
+    }
+  }
+})
+
+const spotlightRadar = computed(() => buildRadarGeometry(activeManifoldDisplay.value.m5d))
 
 async function refreshIntel() {
   intelData.value = await $fetch('/api/intel', {
@@ -2599,6 +2708,13 @@ onUnmounted(() => {
                   <div class="act-content">
                     <div class="act-title-row">
                       <strong class="act-title">{{ ev.category }}</strong>
+                      <span
+                        v-if="ev.manifold5d && ev.manifold5d.totalScore > 0"
+                        class="mini-tag mono"
+                        :class="ev.manifold5d.totalScore >= 70 ? 'tag-red' : ev.manifold5d.totalScore >= 40 ? 'tag-amber' : 'tag-green'"
+                      >
+                        5D {{ ev.manifold5d.totalScore }}
+                      </span>
                       <span v-if="ev.isBlocked" class="mini-tag tag-red">
                         {{ ev.permanent ? '永久封鎖' : '已暫封' }}
                       </span>
@@ -2679,11 +2795,199 @@ onUnmounted(() => {
                   <strong>建議修補：</strong>{{ selectedTraceEvent.aiAnalysis.remediationZh }}
                 </p>
               </div>
+              <div class="trace-col" v-if="selectedTraceEvent.manifold5d">
+                <div class="trace-label">
+                  Phase 2 · 5D 正交行為評分（{{ selectedTraceEvent.manifold5d.totalScore }}/100 · {{ selectedTraceEvent.manifold5d.tier }}）
+                </div>
+                <p class="small">{{ selectedTraceEvent.manifold5d.summaryZh }}</p>
+                <div class="m5d-mini-bars">
+                  <div
+                    v-for="dk in ['d1', 'd2', 'd3', 'd4', 'd5']"
+                    :key="dk"
+                    class="m5d-mini-row"
+                  >
+                    <span class="mono small">{{ selectedTraceEvent.manifold5d.dimensions?.[dk]?.key }} {{ selectedTraceEvent.manifold5d.dimensions?.[dk]?.labelZh }}</span>
+                    <strong class="mono small">{{ selectedTraceEvent.manifold5d.dimensions?.[dk]?.score ?? 0 }}/20</strong>
+                  </div>
+                </div>
+              </div>
               <div class="trace-col" v-if="selectedTraceEvent.triTransparent">
                 <div class="trace-label">光之協定三重透明（Self / Partner / Environment）</div>
                 <p class="small muted"><strong>Self：</strong>{{ selectedTraceEvent.triTransparent.self }}</p>
                 <p class="small muted"><strong>Partner：</strong>{{ selectedTraceEvent.triTransparent.partner }}</p>
                 <p class="small muted"><strong>Environment：</strong>{{ selectedTraceEvent.triTransparent.environment }}</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Phase 2: 5D Orthogonal Behavior Engine + SVG Pentagon Radar HUD -->
+          <section class="panel m5d-panel">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember">PHASE 2 · ORTHOGONAL 5D MANIFOLD DEFENSE</div>
+                <h2>高維 5 軸正交行為評分引擎與五維雷達圖</h2>
+                <p class="muted small">
+                  D1 語法熵 · D2 錯誤拓樸 · D3 時序脈衝 · D4 跨生態系 · D5 累犯記憶（0–39 放行 ｜ 40–69 AI 複判 ｜ 70–100 自動封鎖）
+                </p>
+              </div>
+              <div class="row-actions">
+                <button
+                  class="btn-ember nowrap-btn"
+                  :disabled="manifoldTestBusy"
+                  @click="runManifoldDryRun('stealth-attack')"
+                >
+                  🧪 乾跑：變種編碼＋跨生態系攻擊（應 ≥70）
+                </button>
+                <button
+                  class="btn-outline nowrap-btn"
+                  :disabled="manifoldTestBusy"
+                  @click="runManifoldDryRun('normal-user')"
+                >
+                  ✅ 乾跑：正常用戶瀏覽 20 頁（應 &lt;20）
+                </button>
+                <button
+                  v-if="manifoldTestResult"
+                  class="ghost-sm nowrap-btn"
+                  @click="manifoldTestResult = null"
+                >
+                  返回實時監控
+                </button>
+              </div>
+            </div>
+
+            <div class="m5d-grid">
+              <!-- Left: Futuristic SVG Pentagon Radar -->
+              <div class="m5d-radar-box">
+                <svg viewBox="0 0 280 250" class="m5d-radar-svg" role="img" aria-label="5D 正交行為評分五維雷達圖">
+                  <polygon
+                    v-for="(pts, rIdx) in spotlightRadar.rings"
+                    :key="`ring-${rIdx}`"
+                    :points="pts"
+                    fill="none"
+                    stroke="rgba(255,255,255,0.09)"
+                    stroke-width="1"
+                  />
+                  <line
+                    v-for="ax in spotlightRadar.axes"
+                    :key="`spoke-${ax.key}`"
+                    :x1="spotlightRadar.cx"
+                    :y1="spotlightRadar.cy"
+                    :x2="ax.end.x"
+                    :y2="ax.end.y"
+                    stroke="rgba(255,255,255,0.1)"
+                    stroke-width="1"
+                  />
+                  <polygon
+                    :points="spotlightRadar.dataPolygon"
+                    :fill="spotlightRadar.fill"
+                    :stroke="spotlightRadar.stroke"
+                    stroke-width="2.2"
+                  />
+                  <g v-for="ax in spotlightRadar.axes" :key="`pt-${ax.key}`">
+                    <circle
+                      :cx="ax.valPt.x"
+                      :cy="ax.valPt.y"
+                      r="4"
+                      :fill="spotlightRadar.stroke"
+                      stroke="#0a0c12"
+                      stroke-width="1.4"
+                    />
+                    <text
+                      :x="ax.lbl.x"
+                      :y="ax.lbl.y"
+                      text-anchor="middle"
+                      fill="#cfd6e6"
+                      font-size="9.5"
+                      font-family="Consolas, sans-serif"
+                    >
+                      {{ ax.short }} ({{ ax.score }})
+                    </text>
+                  </g>
+                  <text
+                    :x="spotlightRadar.cx"
+                    :y="spotlightRadar.cy - 2"
+                    text-anchor="middle"
+                    :fill="spotlightRadar.stroke"
+                    font-size="22"
+                    font-weight="900"
+                    font-family="Consolas, monospace"
+                  >
+                    {{ spotlightRadar.totalScore }}
+                  </text>
+                  <text
+                    :x="spotlightRadar.cx"
+                    :y="spotlightRadar.cy + 14"
+                    text-anchor="middle"
+                    fill="#8c95aa"
+                    font-size="9"
+                    font-family="Consolas, monospace"
+                  >
+                    / 100 PTS
+                  </text>
+                </svg>
+
+                <div class="m5d-radar-meta">
+                  <div class="row-badges">
+                    <span
+                      class="mini-tag mono"
+                      :class="spotlightRadar.totalScore >= 70 ? 'tag-red' : spotlightRadar.totalScore >= 40 ? 'tag-amber' : 'tag-green'"
+                    >
+                      {{ activeManifoldDisplay.m5d.tier }} · {{ activeManifoldDisplay.m5d.recommendedAction }}
+                    </span>
+                    <span v-if="activeManifoldDisplay.isDryRun" class="mini-tag tag-amber mono">DRY-RUN 不影響真實設定</span>
+                    <span
+                      v-if="activeManifoldDisplay.passedExpectation !== null"
+                      class="mini-tag mono"
+                      :class="activeManifoldDisplay.passedExpectation ? 'tag-green' : 'tag-red'"
+                    >
+                      {{ activeManifoldDisplay.passedExpectation ? '✅ 驗收標準通過' : '❌ 未達預期' }}
+                    </span>
+                  </div>
+                  <div class="small" style="color: #e6e9f2; margin-top: 6px;">
+                    <strong>{{ activeManifoldDisplay.sourceLabel }}</strong>
+                    <span v-if="activeManifoldDisplay.ip !== '--'" class="mono muted"> · IP {{ activeManifoldDisplay.ip }}</span>
+                  </div>
+                  <div class="small muted" style="margin-top: 4px;">
+                    {{ activeManifoldDisplay.m5d.summaryZh }}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right: 5 Orthogonal Dimension Bars + Audit Evidence -->
+              <div class="m5d-axes-list">
+                <div class="m5d-summary-strip mono">
+                  <span>實時已評分：<strong>{{ monitorData.manifoldSummary?.scoredCount ?? 0 }}</strong></span>
+                  <span>高危 ≥70：<strong class="txt-ember">{{ monitorData.manifoldSummary?.criticalCount ?? 0 }}</strong></span>
+                  <span>警戒 40–69：<strong class="txt-amber">{{ monitorData.manifoldSummary?.elevatedCount ?? 0 }}</strong></span>
+                  <span>最高分：<strong>{{ monitorData.manifoldSummary?.peakScore ?? 0 }}/100</strong></span>
+                </div>
+
+                <div
+                  v-for="dk in ['d1', 'd2', 'd3', 'd4', 'd5']"
+                  :key="`bar-${dk}`"
+                  class="m5d-axis-card"
+                >
+                  <div class="m5d-axis-top">
+                    <div>
+                      <span class="chip-dark mono">{{ activeManifoldDisplay.m5d.dimensions?.[dk]?.key }}</span>
+                      <strong style="margin-left: 6px;">{{ activeManifoldDisplay.m5d.dimensions?.[dk]?.labelZh }}</strong>
+                    </div>
+                    <strong
+                      class="mono"
+                      :class="(activeManifoldDisplay.m5d.dimensions?.[dk]?.score || 0) >= 14 ? 'txt-ember' : (activeManifoldDisplay.m5d.dimensions?.[dk]?.score || 0) >= 7 ? 'txt-amber' : 'txt-green'"
+                    >
+                      {{ activeManifoldDisplay.m5d.dimensions?.[dk]?.score ?? 0 }} / 20
+                    </strong>
+                  </div>
+                  <div class="m5d-axis-track">
+                    <div
+                      class="m5d-axis-fill"
+                      :class="(activeManifoldDisplay.m5d.dimensions?.[dk]?.score || 0) >= 14 ? 'fill-red' : (activeManifoldDisplay.m5d.dimensions?.[dk]?.score || 0) >= 7 ? 'fill-amber' : 'fill-green'"
+                      :style="{ width: `${Math.min(100, ((activeManifoldDisplay.m5d.dimensions?.[dk]?.score || 0) / 20) * 100)}%` }"
+                    ></div>
+                  </div>
+                  <div class="small muted">{{ activeManifoldDisplay.m5d.dimensions?.[dk]?.evidenceZh }}</div>
+                </div>
               </div>
             </div>
           </section>
@@ -6223,6 +6527,98 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 @media (max-width: 960px) {
   .ra-steps-grid { grid-template-columns: 1fr; }
+}
+
+/* Phase 2: 5D Orthogonal Manifold Radar Panel */
+.m5d-panel {
+  border-color: rgba(0, 245, 196, 0.24);
+}
+.m5d-grid {
+  display: grid;
+  grid-template-columns: minmax(290px, 390px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.m5d-radar-box {
+  background: rgba(6, 10, 16, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.m5d-radar-svg {
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  display: block;
+}
+.m5d-radar-meta {
+  width: 100%;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.m5d-axes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.m5d-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: #b7c0d4;
+}
+.m5d-axis-card {
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.m5d-axis-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.84rem;
+}
+.m5d-axis-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+.m5d-axis-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.m5d-axis-fill.fill-red { background: linear-gradient(90deg, #ff5d3a, #ff2a55); }
+.m5d-axis-fill.fill-amber { background: linear-gradient(90deg, #f59e0b, #f5c451); }
+.m5d-axis-fill.fill-green { background: linear-gradient(90deg, #2dd47e, #00ffd5); }
+.m5d-mini-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.m5d-mini-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #cfd6e6;
+}
+@media (max-width: 980px) {
+  .m5d-grid { grid-template-columns: 1fr; }
 }
 
 /* Quick Block Modal */
