@@ -86,6 +86,10 @@ export function getShieldConfig(event?: H3Event) {
   const envAutoVpatch =
     getEnvValue('AUTO_ACTIVATE_VPATCH_ON_CRITICAL', dotEnv) ??
     getEnvValue('NUXT_AUTO_ACTIVATE_VPATCH_ON_CRITICAL', dotEnv)
+  const envCbEnabled = getEnvValue('CB_ENABLED', dotEnv)
+  const envCbMaxIps = getEnvValue('CB_MAX_DISTINCT_IPS', dotEnv)
+  const envCbMaxRatio = getEnvValue('CB_MAX_TRAFFIC_RATIO', dotEnv)
+  const envCbWatchHours = getEnvValue('CB_WATCH_HOURS', dotEnv)
 
   return {
     difyApiUrl: getEnvValue('DIFY_API_URL', dotEnv) || String(rc.difyApiUrl || ''),
@@ -109,6 +113,10 @@ export function getShieldConfig(event?: H3Event) {
     ),
     autoPermanentBlockOnCritical: parseBooleanFlag(envAutoPermBlock, true),
     autoActivateVirtualPatch: parseBooleanFlag(envAutoVpatch, true),
+    cbEnabled: parseBooleanFlag(envCbEnabled, true),
+    cbMaxDistinctIps: Math.max(5, Math.min(500, Math.round(Number(envCbMaxIps || 25) || 25))),
+    cbMaxTrafficRatio: Math.max(0.1, Math.min(0.95, Number(envCbMaxRatio || 0.4) || 0.4)),
+    cbWatchHours: Math.max(1, Math.min(720, Math.round(Number(envCbWatchHours || 24) || 24))),
     googleMapsApiKey:
       getEnvValue('GOOGLE_MAPS_API_KEY', dotEnv) ||
       getEnvValue('NUXT_GOOGLE_MAPS_API_KEY', dotEnv) ||

@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
+import { CircuitBreakerTracker } from '../server/utils/circuitBreakerEngine.mjs'
 import {
   ManifoldBehaviorTracker,
   computeShannonEntropy,
@@ -814,4 +815,97 @@ test('Phase 2 Orthogonal 5D Manifold Engine catches obfuscated multi-ecosystem r
   assert.ok(normalResult.totalScore < 20, `Expected normal user < 20, got ${normalResult.totalScore}`)
   assert.equal(normalResult.tier, 'CLEAN')
   assert.equal(normalResult.recommendedAction, 'ALLOW')
+})
+
+test('Phase 3 Thermodynamic Circuit Breaker auto-trips overly-broad rule on 30 distinct IPs, removes from Nginx, logs audit, and restores 200 OK', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-shield-cb-'))
+  try {
+    const store = new ShieldStore(tmpDir)
+    const cb = new CircuitBreakerTracker({ maxDistinctIps: 25, maxTrafficRatio: 0.4, watchHours: 24 })
+    const nowStart = Date.parse('2026-12-23T04:00:00.000Z')
+
+    // 1. Anti-DoS check: 1 single attacker IP hitting 20 times MUST NOT trip the distinct-IP or ratio breaker!
+    const singleIpCb = new CircuitBreakerTracker({ maxDistinctIps: 25, maxTrafficRatio: 0.4, watchHours: 24 })
+    for (let k = 1; k <= 20; k++) {
+      singleIpCb.recordTrafficSample(nowStart + k * 500)
+      const r = singleIpCb.recordRuleHit({
+        ruleKey: 'vp-cve-2024-4577',
+        cveId: 'CVE-2024-4577',
+        ip: '203.0.113.99',
+        approvedAt: new Date(nowStart).toISOString(),
+        nowMs: nowStart + k * 500
+      })
+      assert.equal(r.shouldTrip, false, 'Single attacker IP must not trip false-positive circuit breaker')
+    }
+
+    // 2. Acceptance Criterion: Overly-broad rule matches 30 distinct visitor IPs -> auto-trips at IP #26, strips Nginx, restores 200 OK!
+    const overbroadRule = {
+      ruleKey: 'vp-overbroad-test',
+      cveId: 'SIM-OVERBROAD',
+      ecosystem: 'NGINX',
+      title: 'Overly broad test rule',
+      severity: 'HIGH',
+      matchTarget: 'URI',
+      headerName: '',
+      matchRegex: '/products/',
+      status: 'ACTIVE',
+      approvedAt: new Date(nowStart).toISOString()
+    }
+    const compiled = compileVirtualPatchNginx(overbroadRule)
+    assert.equal(compiled.ok, true)
+    const rules = [{ ...overbroadRule, nginxSnippet: compiled.nginxSnippet }]
+
+    const beforeSync = syncNginxVirtualPatchesFile(rules, tmpDir)
+    assert.equal(beforeSync.activeCount, 1)
+
+    let trippedAt = null
+    let passedAfterTrip = 0
+    for (let i = 1; i <= 30; i++) {
+      const ts = nowStart + i * 2000
+      cb.recordTrafficSample(ts)
+      const evalRes = evaluateVirtualPatchesOnRequest({ uri: `/products/item-${i}` }, rules)
+      if (evalRes.blocked) {
+        const res = cb.recordRuleHit({
+          ruleKey: overbroadRule.ruleKey,
+          cveId: overbroadRule.cveId,
+          ip: `198.51.100.${i}`,
+          approvedAt: overbroadRule.approvedAt,
+          nowMs: ts
+        })
+        if (res.shouldTrip) {
+          rules[0].status = 'TRIPPED'
+          trippedAt = i
+          store.appendAudit({
+            decision: 'ASK',
+            risk: 'HIGH',
+            ruleId: 'circuit_breaker_tripped',
+            tool: 'light-shield-circuit-breaker',
+            action: `Trip ${overbroadRule.ruleKey}`,
+            outcome: 'VIRTUAL_PATCH_TRIPPED_ROLLBACK',
+            note: res.tripReasonZh
+          })
+        }
+      } else {
+        passedAfterTrip++
+      }
+    }
+
+    assert.ok(trippedAt !== null && trippedAt <= 26, `Expected trip <= 26, got ${trippedAt}`)
+    assert.equal(rules[0].status, 'TRIPPED')
+    assert.ok(passedAfterTrip >= 4)
+
+    const afterSync = syncNginxVirtualPatchesFile(rules, tmpDir)
+    assert.equal(afterSync.activeCount, 0)
+    assert.ok(!afterSync.content.includes('return 403'))
+
+    const postTripVisit = evaluateVirtualPatchesOnRequest({ uri: '/products/normal-page' }, rules)
+    assert.equal(postTripVisit.blocked, false)
+    assert.equal(postTripVisit.httpStatus, 200)
+
+    const auditVerify = store.verifyAuditLog()
+    assert.equal(auditVerify.valid, true)
+    assert.equal(auditVerify.entries, 1)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

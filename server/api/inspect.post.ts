@@ -14,9 +14,13 @@ import {
   setVirtualPatchStatus,
   upsertVirtualPatchRule
 } from '../utils/prismaDb'
+import { getCircuitBreaker } from '../utils/circuitBreakerEngine.mjs'
 import { evaluateManifold5D } from '../utils/manifold5dEngine.mjs'
 import { evaluateLayer1, parseAllowlist } from '../utils/shieldCore.mjs'
-import { matchVirtualPatchForIntrusion } from '../utils/virtualPatchEngine.mjs'
+import {
+  evaluateVirtualPatchesOnRequest,
+  matchVirtualPatchForIntrusion
+} from '../utils/virtualPatchEngine.mjs'
 
 export default defineEventHandler(async (event) => {
   const body = await readBody(event)
@@ -124,6 +128,68 @@ export default defineEventHandler(async (event) => {
     aiAnalysis
   }
   store.recordEvent(record)
+
+  // Phase 3: Thermodynamic False-Positive Circuit Breaker (monitors ACTIVE virtual patches on real traffic)
+  const circuitBreakerTripped: any[] = []
+  if (!evaluation.isTest && config.cbEnabled) {
+    try {
+      const cb = getCircuitBreaker()
+      cb.configure({
+        maxDistinctIps: config.cbMaxDistinctIps,
+        maxTrafficRatio: config.cbMaxTrafficRatio,
+        watchHours: config.cbWatchHours
+      })
+      const nowMs = Date.now()
+      cb.recordTrafficSample(nowMs)
+      const allPatches = await listVirtualPatches()
+      const activePatches = allPatches.filter((p: any) => p.status === 'ACTIVE')
+      if (activePatches.length > 0) {
+        const evalRes = evaluateVirtualPatchesOnRequest(
+          {
+            uri: evaluation.path,
+            userAgent: evaluation.userAgent
+          },
+          activePatches
+        )
+        for (const hit of evalRes.matched) {
+          const ruleObj = activePatches.find((p: any) => p.ruleKey === hit.ruleKey)
+          const cbRes = cb.recordRuleHit({
+            ruleKey: hit.ruleKey,
+            cveId: hit.cveId,
+            ip: evaluation.ip,
+            approvedAt: ruleObj?.approvedAt || ruleObj?.updatedAt || null,
+            nowMs
+          })
+          if (cbRes.shouldTrip) {
+            const tripped = await setVirtualPatchStatus(hit.ruleKey, 'TRIPPED', 'circuit-breaker-auto')
+            if (tripped) {
+              circuitBreakerTripped.push({
+                ruleKey: hit.ruleKey,
+                cveId: hit.cveId,
+                distinctIps5m: cbRes.distinctIps5m,
+                hits5m: cbRes.hits5m,
+                trafficRatio5m: cbRes.trafficRatio5m,
+                reasonZh: cbRes.tripReasonZh
+              })
+              const cbAudit = store.appendAudit({
+                decision: 'ASK',
+                risk: 'HIGH',
+                ruleId: 'circuit_breaker_tripped',
+                tool: 'light-shield-circuit-breaker',
+                action: `Trip virtual patch ${hit.cveId} (${hit.ruleKey}) -> REMOVED from Nginx`,
+                outcome: 'VIRTUAL_PATCH_TRIPPED_ROLLBACK',
+                node0Approved: null,
+                note: cbRes.tripReasonZh
+              })
+              await persistAuditToDb(cbAudit).catch(() => {})
+            }
+          }
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }
 
   let blockInfo = null
   let approvalItem = null
@@ -275,6 +341,7 @@ export default defineEventHandler(async (event) => {
     record,
     blockInfo,
     approvalItem,
-    autoVirtualPatch
+    autoVirtualPatch,
+    circuitBreakerTripped
   }
 })

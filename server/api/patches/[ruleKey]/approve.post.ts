@@ -1,4 +1,5 @@
 import { createError, getRouterParam } from 'h3'
+import { getCircuitBreaker } from '../../../utils/circuitBreakerEngine.mjs'
 import { getShieldStore } from '../../../utils/getStore'
 import { persistAuditToDb, setVirtualPatchStatus } from '../../../utils/prismaDb'
 
@@ -12,6 +13,8 @@ export default defineEventHandler(async (event) => {
   if (!res) {
     throw createError({ statusCode: 404, statusMessage: 'Virtual patch rule not found' })
   }
+  // Reset Phase 3 circuit breaker rolling counter on fresh Node 0 approval / re-enable
+  getCircuitBreaker().resetRule(ruleKey)
 
   const store = getShieldStore()
   const auditEntry = store.appendAudit({

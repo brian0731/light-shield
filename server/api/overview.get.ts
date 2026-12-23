@@ -1,3 +1,4 @@
+import { getCircuitBreaker } from '../utils/circuitBreakerEngine.mjs'
 import { getGeoCache, getShieldStore } from '../utils/getStore'
 import { getDatabaseStatus, listVirtualPatches, queryTimelineEventsFromDb } from '../utils/prismaDb'
 import { getShieldConfig } from '../utils/runtimeConfig'
@@ -439,9 +440,22 @@ export default defineEventHandler(async (event) => {
       total: virtualPatches.length,
       active: virtualPatches.filter((p: any) => p.status === 'ACTIVE').length,
       draft: virtualPatches.filter((p: any) => p.status === 'DRAFT').length,
+      tripped: virtualPatches.filter((p: any) => p.status === 'TRIPPED').length,
+      trippedRules: virtualPatches
+        .filter((p: any) => p.status === 'TRIPPED')
+        .map((p: any) => ({
+          ruleKey: String(p.ruleKey || ''),
+          cveId: String(p.cveId || ''),
+          title: String(p.title || ''),
+          updatedAt: p.updatedAt || null
+        })),
       activeRuleKeys: virtualPatches
         .filter((p: any) => p.status === 'ACTIVE')
         .map((p: any) => String(p.ruleKey || ''))
+    },
+    circuitBreaker: {
+      enabled: config.cbEnabled,
+      ...getCircuitBreaker().getSnapshot()
     },
     allowlist,
     clientIp: event.context.shieldClientIp || '',

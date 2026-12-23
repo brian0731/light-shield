@@ -136,6 +136,8 @@ const showManifoldGuide = ref(true)
 const patchData = ref<any>(null)
 const showAddPatchForm = ref(false)
 const patchTestResult = ref<any>(null)
+const cbTestBusy = ref(false)
+const cbTestResult = ref<any>(null)
 const patchForm = reactive({
   cveId: '',
   ecosystem: 'NODEJS',
@@ -469,6 +471,20 @@ async function runPatchDryTest(preset?: { uri: string; headerName: string; heade
     method: 'POST',
     body: { ...patchTestForm }
   })
+}
+
+async function runCircuitBreakerDryRun() {
+  cbTestBusy.value = true
+  errorMessage.value = ''
+  try {
+    cbTestResult.value = await $fetch('/api/patches/circuit-breaker-test', {
+      method: 'POST'
+    })
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || 'Phase 3 熔斷模擬失敗'
+  } finally {
+    cbTestBusy.value = false
+  }
 }
 
 async function runManifoldDryRun(preset: 'stealth-attack' | 'normal-user') {
@@ -2292,6 +2308,23 @@ onUnmounted(() => {
 
       <div v-if="message" class="banner banner-ok">{{ message }}</div>
       <div v-if="errorMessage" class="banner banner-err">{{ errorMessage }}</div>
+      <div v-if="overview?.virtualPatches?.tripped > 0" class="banner banner-cb">
+        <div class="row-between" style="gap: 12px;">
+          <div>
+            <strong>⚡ Phase 3 誤殺熔斷安全閥已啟動：</strong>
+            偵測到 {{ overview.virtualPatches.tripped }} 條虛擬補丁在 5 分鐘內攔截異常過多獨立來源（
+            <span class="mono">{{ (overview.virtualPatches.trippedRules || []).map((r: any) => r.cveId).join(', ') }}</span>
+            ），已自動降級為 <code>TRIPPED</code> 並從所有 Nginx 入口即時移除，確保正常訪客不受誤殺。
+          </div>
+          <button
+            class="btn-outline nowrap-btn"
+            style="border-color: rgba(255, 196, 81, 0.65); color: #ffe39b;"
+            @click="activeView = 'patches'; refreshPatches()"
+          >
+            前往檢視已熔斷規則 →
+          </button>
+        </div>
+      </div>
 
       <main class="stage" v-if="overview">
         <!-- ================= VIEW 1: THREAT HUD DASHBOARD (100% SCREEN) ================= -->
@@ -3467,14 +3500,27 @@ onUnmounted(() => {
                 <div class="kpi-sub">未經人類核准絕不自動寫入 Nginx</div>
               </div>
               <div class="kpi-box">
-                <div class="kpi-head"><span>已停用／回滾規則</span><span class="delta">DISABLED</span></div>
-                <strong class="kpi-val">{{ patchData.stats.disabled }}</strong>
-                <div class="kpi-sub">可隨時重新核准啟用</div>
+                <div class="kpi-head">
+                  <span>已熔斷降級規則</span>
+                  <span class="delta" :class="patchData.stats.tripped > 0 ? 'delta-ember' : 'delta-green'">
+                    {{ patchData.stats.tripped > 0 ? 'TRIPPED' : 'SAFE' }}
+                  </span>
+                </div>
+                <strong class="kpi-val">{{ patchData.stats.tripped ?? 0 }}</strong>
+                <div class="kpi-sub">已停用 {{ patchData.stats.disabled }} 條 · 觸發誤殺即自動撤除</div>
               </div>
               <div class="kpi-box">
-                <div class="kpi-head"><span>規則安全校驗</span><span class="delta delta-green">ZERO INJECTION</span></div>
-                <strong class="kpi-val" style="font-size: 1.25rem;">白名單編譯</strong>
-                <div class="kpi-sub">僅允許 URI / ARGS / HEADER / UA → 403</div>
+                <div class="kpi-head">
+                  <span>Phase 3 熔斷安全閥</span>
+                  <span class="delta delta-green">{{ patchData.circuitBreaker?.enabled === false ? 'OFF' : 'ARMED' }}</span>
+                </div>
+                <strong class="kpi-val" style="font-size: 1.2rem;">
+                  {{ patchData.circuitBreaker?.thresholds?.maxDistinctIps ?? 25 }} IP /
+                  {{ Math.round((patchData.circuitBreaker?.thresholds?.maxTrafficRatio ?? 0.4) * 100) }}%
+                </strong>
+                <div class="kpi-sub">
+                  近 5m 總樣本 {{ patchData.circuitBreaker?.totalTraffic5m ?? 0 }} · 監看期 {{ patchData.circuitBreaker?.thresholds?.watchHours ?? 24 }}h
+                </div>
               </div>
             </div>
 
@@ -3571,6 +3617,67 @@ onUnmounted(() => {
             </div>
           </section>
 
+          <!-- Phase 3 Thermodynamic False-Positive Circuit Breaker Panel -->
+          <section class="panel" style="border-color: rgba(245, 196, 81, 0.35);">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember" style="color: #f5c451;">PHASE 3 · THERMODYNAMIC FALSE-POSITIVE CIRCUIT BREAKER</div>
+                <h2>熱力學誤殺熔斷安全閥（自動防呆 · 絕不誤殺整個站點）</h2>
+                <p class="muted small">
+                  針對啟用 <strong>{{ patchData?.circuitBreaker?.thresholds?.watchHours ?? 24 }} 小時內</strong> 的新虛擬補丁持續監看 5 分鐘滾動視窗：
+                  只要獨立被攔 IP 超過 <strong>{{ patchData?.circuitBreaker?.thresholds?.maxDistinctIps ?? 25 }} 個</strong>，
+                  或佔總流量超過 <strong>{{ Math.round((patchData?.circuitBreaker?.thresholds?.maxTrafficRatio ?? 0.4) * 100) }}%</strong>（且 ≥ 5 個獨立 IP，防單一攻擊者惡意觸發熔斷），
+                  系統立刻自動轉為 <code>TRIPPED</code>、從全部 Nginx 分檔移除並寫入 SHA-256 審計日誌。
+                </p>
+              </div>
+              <div class="row-actions">
+                <button
+                  class="btn-ember nowrap-btn"
+                  :disabled="cbTestBusy"
+                  @click="runCircuitBreakerDryRun"
+                >
+                  {{ cbTestBusy ? '沙盒模擬中...' : '🧪 驗收模擬：過寬規則連攔 30 個 IP（驗證自動熔斷）' }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="cbTestResult" class="cb-result-card">
+              <div class="row-between" style="flex-wrap: wrap; gap: 8px;">
+                <div class="row-badges">
+                  <span class="mini-tag mono" :class="cbTestResult.passedExpectation ? 'tag-green' : 'tag-red'">
+                    {{ cbTestResult.passedExpectation ? '✅ Phase 3 驗收標準通過' : '❌ 驗收未通過' }}
+                  </span>
+                  <span class="mini-tag tag-amber mono">ISOLATED SANDBOX · 不影響真實 Nginx</span>
+                  <span class="mini-tag tag-red mono">規則狀態：ACTIVE → {{ cbTestResult.ruleStatusAfterTrip }}</span>
+                </div>
+                <button class="ghost-sm" @click="cbTestResult = null">關閉結果</button>
+              </div>
+
+              <div class="cb-metrics-row mono">
+                <div class="cb-metric-item">
+                  <span class="muted">觸發熔斷時機</span>
+                  <strong class="txt-ember">第 {{ cbTestResult.trippedAtIp }} / {{ cbTestResult.totalSimulatedIps }} 個獨立 IP</strong>
+                </div>
+                <div class="cb-metric-item">
+                  <span class="muted">Nginx 生效補丁數</span>
+                  <strong class="txt-green">{{ cbTestResult.nginxActiveBeforeTrip }} → {{ cbTestResult.nginxActiveAfterTrip }}（已自動撤除）</strong>
+                </div>
+                <div class="cb-metric-item">
+                  <span class="muted">熔斷後正常訪客測試</span>
+                  <strong class="txt-green">HTTP {{ cbTestResult.finalNormalVisitorStatus }} OK</strong>
+                </div>
+                <div class="cb-metric-item">
+                  <span class="muted">後續放行訪客數</span>
+                  <strong>{{ cbTestResult.passedAfterTrip }} 位正常瀏覽</strong>
+                </div>
+              </div>
+
+              <div class="small muted" style="margin-top: 8px;">
+                <strong style="color: #ffe39b;">自動熔斷審計依據：</strong>{{ cbTestResult.tripReasonZh }}
+              </div>
+            </div>
+          </section>
+
           <!-- Virtual Patch Rules List + Nginx File Preview -->
           <section class="two-col">
             <div class="panel">
@@ -3588,9 +3695,31 @@ onUnmounted(() => {
                       <span class="chip-dark mono">{{ p.ecosystem }} · {{ p.matchTarget }}</span>
                       <span
                         class="mini-tag"
-                        :class="p.status === 'ACTIVE' ? 'tag-green' : p.status === 'DRAFT' ? 'tag-amber' : 'tag-muted'"
+                        :class="
+                          p.status === 'ACTIVE'
+                            ? 'tag-green'
+                            : p.status === 'TRIPPED'
+                              ? 'tag-red'
+                              : p.status === 'DRAFT'
+                                ? 'tag-amber'
+                                : 'tag-muted'
+                        "
                       >
-                        {{ p.status === 'ACTIVE' ? '● 生效中 (ACTIVE)' : p.status === 'DRAFT' ? '待 0 號核准 (DRAFT)' : '已停用' }}
+                        {{
+                          p.status === 'ACTIVE'
+                            ? '● 生效中 (ACTIVE)'
+                            : p.status === 'TRIPPED'
+                              ? '⚡ 已自動熔斷 (TRIPPED)'
+                              : p.status === 'DRAFT'
+                                ? '待 0 號核准 (DRAFT)'
+                                : '已停用'
+                        }}
+                      </span>
+                      <span
+                        v-if="patchData?.circuitBreaker?.rules?.[p.ruleKey]"
+                        class="mini-tag tag-amber mono"
+                      >
+                        5m 命中 {{ patchData.circuitBreaker.rules[p.ruleKey].distinctIps5m }} IP / {{ patchData.circuitBreaker.rules[p.ruleKey].hits5m }} 次
                       </span>
                       <span class="mini-tag" :class="p.falsePositiveRisk === 'LOW' ? 'tag-green' : 'tag-amber'">
                         誤報風險 {{ p.falsePositiveRisk }}
@@ -3611,7 +3740,7 @@ onUnmounted(() => {
                       :disabled="patchBusy"
                       @click="approvePatch(p.ruleKey)"
                     >
-                      ✓ 0 號節點核准啟用
+                      {{ p.status === 'TRIPPED' ? '↺ 檢視修正後重新核准（重置熔斷）' : '✓ 0 號節點核准啟用' }}
                     </button>
                     <button
                       v-if="p.status === 'ACTIVE'"
@@ -4841,6 +4970,39 @@ code {
 }
 .banner-ok { background: rgba(45, 212, 126, 0.14); color: #b9f6d4; border-bottom-color: rgba(45, 212, 126, 0.45); }
 .banner-err { background: rgba(229, 57, 80, 0.18); color: #ffd0d7; border-bottom-color: rgba(229, 57, 80, 0.55); }
+.banner-cb {
+  background: linear-gradient(90deg, rgba(245, 196, 81, 0.2), rgba(255, 93, 58, 0.18));
+  color: #fff1cc;
+  border-bottom-color: rgba(245, 196, 81, 0.65);
+}
+.cb-result-card {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(18, 22, 32, 0.85);
+  border: 1px solid rgba(45, 212, 126, 0.35);
+}
+.cb-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.cb-metric-item {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.78rem;
+}
+@media (max-width: 900px) {
+  .cb-metrics-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 
 .stage {
   width: 100%;
