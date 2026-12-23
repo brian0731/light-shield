@@ -2780,13 +2780,17 @@ onUnmounted(() => {
             <div class="trace-grid">
               <div class="trace-col">
                 <div class="trace-label">請求特徵 &amp; 來源情報</div>
-                <p class="small">
-                  <strong>路徑：</strong><code>{{ selectedTraceEvent.method }} {{ selectedTraceEvent.path }}</code><br />
-                  <strong>時間：</strong>{{ formatLocalTime(selectedTraceEvent.timestamp) }}<br />
-                  <strong>判定：</strong>{{ selectedTraceEvent.decision }} · {{ selectedTraceEvent.hybridAction }} ({{ selectedTraceEvent.severity }})<br />
-                  <span v-if="selectedTraceEvent.isp"><strong>ISP：</strong>{{ selectedTraceEvent.isp }}<br /></span>
-                  <span v-if="selectedTraceEvent.payload"><strong>Payload：</strong><code>{{ selectedTraceEvent.payload }}</code></span>
-                </p>
+                <div class="small trace-meta-list">
+                  <div><strong>路徑：</strong></div>
+                  <code class="trace-code-box mono">{{ selectedTraceEvent.method }} {{ selectedTraceEvent.path }}</code>
+                  <div><strong>時間：</strong>{{ formatLocalTime(selectedTraceEvent.timestamp) }}</div>
+                  <div><strong>判定：</strong>{{ selectedTraceEvent.decision }} · {{ selectedTraceEvent.hybridAction }} ({{ selectedTraceEvent.severity }})</div>
+                  <div v-if="selectedTraceEvent.isp"><strong>ISP：</strong>{{ selectedTraceEvent.isp }}</div>
+                  <template v-if="selectedTraceEvent.payload">
+                    <div><strong>Payload：</strong></div>
+                    <code class="trace-code-box mono">{{ selectedTraceEvent.payload }}</code>
+                  </template>
+                </div>
               </div>
               <div class="trace-col">
                 <div class="trace-label">Dify AI 威脅研判（{{ selectedTraceEvent.aiAnalysis?.provider || 'layer-1' }}）</div>
@@ -5312,14 +5316,51 @@ code {
 }
 .trace-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 .trace-col {
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px 14px;
+}
+.trace-col p,
+.trace-col code,
+.row-main,
+.row-main code,
+.ra-telemetry span {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.trace-meta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.trace-code-box {
+  display: block;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #ffd0c4;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  max-height: 112px;
+  overflow-y: auto;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+@media (max-width: 960px) {
+  .trace-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .trace-label {
   font-family: Consolas, monospace;
