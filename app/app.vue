@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import {
   INTRUSION_DRILL_SCENARIOS,
+  buildCantoneseStatusBriefing,
   buildIntrusionAlertPayload,
   playDefenseEngagedSound,
   playStageConfirmPing,
+  speakCantoneseBriefing,
   startBilingualVoiceLoop,
   startRedAlertSirenLoop,
   stopAlertAudio,
+  stopCantoneseBriefing,
   stopVoiceLoop,
   type AlertLangMode,
   type IntrusionAlertPayload
@@ -184,6 +187,106 @@ const approveMinutes = ref<number>(60)
 
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
+
+// 5-Minute Cantonese Voice Status Briefing (Toggleable ON/OFF)
+const VOICE_BRIEF_STORAGE_KEY = 'lightshield_yue_5m_brief'
+const VOICE_BRIEF_INTERVAL_MS = 5 * 60 * 1000
+const voiceBriefEnabled = ref(false)
+const voiceBriefSpeaking = ref(false)
+const voiceBriefLastText = ref('')
+const voiceBriefLastAt = ref('')
+const voiceBriefNextAtMs = ref<number | null>(null)
+const voiceBriefBannerVisible = ref(false)
+let voiceBriefTimer: ReturnType<typeof setInterval> | null = null
+
+const voiceBriefCountdown = computed(() => {
+  if (!voiceBriefEnabled.value || !voiceBriefNextAtMs.value) return ''
+  const remainSec = Math.max(0, Math.ceil((voiceBriefNextAtMs.value - nowMs.value) / 1000))
+  const m = Math.floor(remainSec / 60)
+  const s = remainSec % 60
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+})
+
+async function speakLatestCantoneseBriefing(opts: { refreshFirst?: boolean } = {}) {
+  // Never interrupt an active Red Alert siren/voice modal
+  if (activeAlertPanes.value.length > 0) {
+    if (voiceBriefEnabled.value) {
+      voiceBriefNextAtMs.value = Date.now() + VOICE_BRIEF_INTERVAL_MS
+    }
+    return
+  }
+  if (opts.refreshFirst) {
+    try {
+      await refreshAll()
+    } catch {
+      // fall back to latest cached telemetry
+    }
+  }
+  const briefing = buildCantoneseStatusBriefing({
+    liveFeed: monitorData.value.liveFeed || [],
+    activeBlocks: overview.value?.nginxSync?.activeProdCount ?? overview.value?.stats?.activeBlocks ?? 0,
+    activeVirtualPatches: overview.value?.virtualPatches?.active ?? 0,
+    pendingApprovals: overview.value?.stats?.pendingApprovals ?? 0,
+    trippedPatches: overview.value?.virtualPatches?.tripped ?? 0,
+    totalThreats24h: monitorData.value.totalThreats ?? 0,
+    windowMinutes: 5
+  })
+  voiceBriefLastText.value = briefing.text
+  voiceBriefLastAt.value = new Date().toLocaleTimeString('zh-HK', { hour12: false })
+  voiceBriefBannerVisible.value = true
+  voiceBriefSpeaking.value = true
+  if (voiceBriefEnabled.value) {
+    voiceBriefNextAtMs.value = Date.now() + VOICE_BRIEF_INTERVAL_MS
+  }
+  speakCantoneseBriefing(briefing.text, () => {
+    voiceBriefSpeaking.value = false
+  })
+}
+
+function scheduleVoiceBriefTimer() {
+  if (voiceBriefTimer) {
+    clearInterval(voiceBriefTimer)
+    voiceBriefTimer = null
+  }
+  if (!voiceBriefEnabled.value) {
+    voiceBriefNextAtMs.value = null
+    return
+  }
+  voiceBriefNextAtMs.value = Date.now() + VOICE_BRIEF_INTERVAL_MS
+  voiceBriefTimer = setInterval(() => {
+    if (!voiceBriefEnabled.value) return
+    void speakLatestCantoneseBriefing({ refreshFirst: true })
+  }, VOICE_BRIEF_INTERVAL_MS)
+}
+
+function toggleVoiceBriefing() {
+  voiceBriefEnabled.value = !voiceBriefEnabled.value
+  try {
+    window.localStorage.setItem(VOICE_BRIEF_STORAGE_KEY, voiceBriefEnabled.value ? '1' : '0')
+  } catch {
+    // ignore storage restrictions
+  }
+  if (voiceBriefEnabled.value) {
+    scheduleVoiceBriefTimer()
+    // Speak immediately on user click (also unlocks browser SpeechSynthesis audio policy)
+    void speakLatestCantoneseBriefing({ refreshFirst: false })
+  } else {
+    if (voiceBriefTimer) {
+      clearInterval(voiceBriefTimer)
+      voiceBriefTimer = null
+    }
+    voiceBriefNextAtMs.value = null
+    voiceBriefSpeaking.value = false
+    stopCantoneseBriefing()
+  }
+}
+
+function triggerInstantCantoneseBriefing() {
+  if (voiceBriefEnabled.value) {
+    scheduleVoiceBriefTimer()
+  }
+  void speakLatestCantoneseBriefing({ refreshFirst: true })
+}
 
 const manualBlockForm = reactive({
   ip: '',
@@ -2098,11 +2201,21 @@ onMounted(async () => {
     nowMs.value = Date.now()
   }, 1000)
   syncPolling()
+  try {
+    if (window.localStorage.getItem(VOICE_BRIEF_STORAGE_KEY) === '1') {
+      voiceBriefEnabled.value = true
+      scheduleVoiceBriefTimer()
+    }
+  } catch {
+    // ignore
+  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
   dismissAllIntrusionAlerts()
+  stopCantoneseBriefing()
+  if (voiceBriefTimer) clearInterval(voiceBriefTimer)
   if (clockTimer) clearInterval(clockTimer)
   if (pollTimer) clearInterval(pollTimer)
   destroyCyberFxEngine()
@@ -2279,6 +2392,29 @@ onUnmounted(() => {
           >
             {{ alertSoundEnabled ? '🔊 警報聲：開' : '🔇 警報聲：關' }}
           </button>
+          <div class="voice-brief-group">
+            <button
+              class="ghost-sm nowrap-btn"
+              :class="{ 'is-on': voiceBriefEnabled, 'is-speaking': voiceBriefSpeaking }"
+              title="開啟後每 5 分鐘以廣東話（zh-HK）自動語音播報最新攻擊與防禦狀況；開啟時會即時試報一次"
+              @click="toggleVoiceBriefing"
+            >
+              {{
+                voiceBriefEnabled
+                  ? voiceBriefSpeaking
+                    ? '🗣️ 粵語簡報播報中...'
+                    : `🗣️ 5分鐘粵語報：開 (${voiceBriefCountdown || '05:00'})`
+                  : '🗣️ 5分鐘粵語報：關'
+              }}
+            </button>
+            <button
+              class="ghost-sm nowrap-btn"
+              title="立刻以廣東話語音播報最新 5 分鐘攻擊狀況"
+              @click="triggerInstantCantoneseBriefing"
+            >
+              ▶ 立即播報
+            </button>
+          </div>
           <div class="seg-group">
             <button
               class="seg-btn"
@@ -2308,6 +2444,30 @@ onUnmounted(() => {
 
       <div v-if="message" class="banner banner-ok">{{ message }}</div>
       <div v-if="errorMessage" class="banner banner-err">{{ errorMessage }}</div>
+      <div v-if="voiceBriefBannerVisible && voiceBriefLastText" class="banner banner-voice">
+        <div class="row-between" style="gap: 12px;">
+          <div class="small">
+            <strong style="color: #7df9ff;">
+              {{ voiceBriefSpeaking ? '🗣️ 廣東話安全簡報播報中' : '🗣️ 最近一次廣東話簡報' }}
+              <span class="mono muted" style="margin-left: 6px;">({{ voiceBriefLastAt }})</span>：
+            </strong>
+            <span>{{ voiceBriefLastText }}</span>
+          </div>
+          <div class="row-actions" style="flex-shrink: 0;">
+            <span v-if="voiceBriefEnabled && voiceBriefCountdown" class="mini-tag tag-green mono">
+              下次播報 {{ voiceBriefCountdown }}
+            </span>
+            <button
+              v-if="voiceBriefSpeaking"
+              class="ghost-sm nowrap-btn"
+              @click="stopCantoneseBriefing(); voiceBriefSpeaking = false"
+            >
+              ⏹ 停止
+            </button>
+            <button class="ghost-sm nowrap-btn" @click="voiceBriefBannerVisible = false">收起</button>
+          </div>
+        </div>
+      </div>
       <div v-if="overview?.virtualPatches?.tripped > 0" class="banner banner-cb">
         <div class="row-between" style="gap: 12px;">
           <div>
@@ -4970,6 +5130,20 @@ code {
 }
 .banner-ok { background: rgba(45, 212, 126, 0.14); color: #b9f6d4; border-bottom-color: rgba(45, 212, 126, 0.45); }
 .banner-err { background: rgba(229, 57, 80, 0.18); color: #ffd0d7; border-bottom-color: rgba(229, 57, 80, 0.55); }
+.banner-voice {
+  background: linear-gradient(90deg, rgba(0, 212, 255, 0.12), rgba(45, 212, 126, 0.10));
+  color: #dcf7ff;
+  border-bottom-color: rgba(0, 212, 255, 0.42);
+}
+.voice-brief-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ghost-sm.is-speaking {
+  border-color: rgba(0, 255, 213, 0.85) !important;
+  box-shadow: 0 0 12px rgba(0, 255, 213, 0.35);
+}
 .banner-cb {
   background: linear-gradient(90deg, rgba(245, 196, 81, 0.2), rgba(255, 93, 58, 0.18));
   color: #fff1cc;

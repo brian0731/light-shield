@@ -691,3 +691,191 @@ export function startBilingualVoiceLoop(
 
   void runCycle()
 }
+
+export interface CantoneseBriefingInput {
+  liveFeed: any[]
+  activeBlocks: number
+  activeVirtualPatches: number
+  pendingApprovals: number
+  trippedPatches: number
+  totalThreats24h: number
+  windowMinutes?: number
+  nowMs?: number
+}
+
+export interface CantoneseBriefingResult {
+  text: string
+  recentCount: number
+  recentBlocked: number
+  recentBreaches: number
+  topRegion: string
+  topCategory: string
+}
+
+/**
+ * Build a natural Hong Kong Cantonese (zh-HK) spoken status summary
+ * of the latest 5-minute attack posture and overall defense readiness.
+ */
+export function buildCantoneseStatusBriefing(input: CantoneseBriefingInput): CantoneseBriefingResult {
+  const windowMinutes = Math.max(1, Number(input.windowMinutes || 5))
+  const now = Number(input.nowMs || Date.now())
+  const cutoff = now - windowMinutes * 60 * 1000
+  const feed = Array.isArray(input.liveFeed) ? input.liveFeed : []
+
+  const recentThreats = feed.filter((ev) => {
+    if (!ev || ev.hybridAction === 'ALLOW') return false
+    const ts = Date.parse(String(ev.timestamp || ''))
+    return Number.isFinite(ts) && ts >= cutoff
+  })
+
+  const recentCount = recentThreats.length
+  const recentBlocked = recentThreats.filter(
+    (ev) => ev.hybridAction === 'AUTO_TEMP_BLOCK' || Boolean(ev.isBlocked)
+  ).length
+  const recentBreaches = recentThreats.filter((ev) => Boolean(ev.breachSuspected)).length
+
+  const regionCounts = new Map<string, number>()
+  const catCounts = new Map<string, number>()
+  for (const ev of recentThreats) {
+    const rawGeo = String(ev.geoLabel || '').replace(/\s*\[TEST\]/gi, '').trim()
+    const region = rawGeo ? rawGeo.split(',').pop()?.trim() || rawGeo : ''
+    if (region && !/模擬|未知|unknown|local/i.test(region)) {
+      regionCounts.set(region, (regionCounts.get(region) || 0) + 1)
+    }
+    const cat = String(ev.category || '').trim()
+    if (cat && cat !== '一般流量') {
+      catCounts.set(cat, (catCounts.get(cat) || 0) + 1)
+    }
+  }
+
+  const topRegion = [...regionCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || ''
+  const topCategory = [...catCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || ''
+
+  const parts: string[] = [`光盾每${windowMinutes}分鐘廣東話安全簡報。`]
+
+  if (recentCount === 0) {
+    parts.push(`過去${windowMinutes}分鐘未有新增攻擊，系統平靜正常。`)
+  } else {
+    const blockedPhrase =
+      recentBlocked === recentCount
+        ? '全部已經自動攔截。'
+        : `其中 ${recentBlocked} 宗已經自動攔截。`
+    parts.push(`過去${windowMinutes}分鐘，共偵測到 ${recentCount} 宗攻擊，${blockedPhrase}`)
+    if (recentBreaches > 0) {
+      parts.push(`高度注意！有 ${recentBreaches} 宗疑似成功入侵跡象，請即刻處理紅色警報！`)
+    }
+    if (topRegion && topCategory) {
+      parts.push(`主要攻擊來源來自 ${topRegion}，類型係 ${topCategory}。`)
+    } else if (topCategory) {
+      parts.push(`主要攻擊類型係 ${topCategory}。`)
+    } else if (topRegion) {
+      parts.push(`主要攻擊來源來自 ${topRegion}。`)
+    }
+  }
+
+  const blocks = Number(input.activeBlocks || 0)
+  const patches = Number(input.activeVirtualPatches || 0)
+  const pending = Number(input.pendingApprovals || 0)
+  const tripped = Number(input.trippedPatches || 0)
+
+  parts.push(`目前全站 Nginx 封鎖緊 ${blocks} 個 IP，生效中虛擬補丁有 ${patches} 條。`)
+
+  if (tripped > 0) {
+    parts.push(`注意，誤殺熔斷安全閥已自動降級 ${tripped} 條補丁規則，請前往檢視。`)
+  }
+  if (pending > 0) {
+    parts.push(`另外有 ${pending} 宗事件等待零號節點簽核。`)
+  } else if (recentCount > 0 && recentBreaches === 0 && tripped === 0) {
+    parts.push('整體防線穩固正常。')
+  }
+
+  return {
+    text: parts.join(''),
+    recentCount,
+    recentBlocked,
+    recentBreaches,
+    topRegion,
+    topCategory
+  }
+}
+
+let briefingDelayTimer: number | null = null
+
+/**
+ * Soft futuristic 2-note chime signalling a routine Cantonese status briefing
+ * (intentionally calm and distinct from the urgent Red Alert siren).
+ */
+export function playBriefingChime() {
+  const ctx = getAudioContext()
+  if (!ctx) return
+  const now = ctx.currentTime + 0.02
+  const notes = [587.33, 880.0] // D5 -> A5 calm chime
+  notes.forEach((freq, idx) => {
+    const t0 = now + idx * 0.1
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(freq, t0)
+    gain.gain.setValueAtTime(0.001, t0)
+    gain.gain.linearRampToValueAtTime(0.08, t0 + 0.02)
+    gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.32)
+    osc.connect(gain).connect(ctx.destination)
+    osc.start(t0)
+    osc.stop(t0 + 0.34)
+  })
+}
+
+export function stopCantoneseBriefing() {
+  if (typeof window === 'undefined') return
+  if (briefingDelayTimer !== null) {
+    window.clearTimeout(briefingDelayTimer)
+    briefingDelayTimer = null
+  }
+  try {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Speak a one-shot Hong Kong Cantonese (zh-HK) status briefing via browser SpeechSynthesis.
+ */
+export function speakCantoneseBriefing(text: string, onEnd?: () => void) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) {
+    onEnd?.()
+    return
+  }
+  stopCantoneseBriefing()
+  playBriefingChime()
+
+  briefingDelayTimer = window.setTimeout(() => {
+    briefingDelayTimer = null
+    try {
+      const synth = window.speechSynthesis
+      const voices = synth.getVoices?.() || []
+      const utter = new SpeechSynthesisUtterance(text)
+      utter.lang = 'zh-HK'
+      utter.rate = 1.02
+      utter.pitch = 1.0
+      const voice = pickBestVoice(voices, ['zh-hk', 'yue', 'zh-tw', 'zh'])
+      if (voice) utter.voice = voice
+
+      let finished = false
+      const done = () => {
+        if (finished) return
+        finished = true
+        window.clearTimeout(guard)
+        onEnd?.()
+      }
+      const guard = window.setTimeout(done, 25_000)
+      utter.onend = done
+      utter.onerror = done
+      synth.speak(utter)
+    } catch {
+      onEnd?.()
+    }
+  }, 240)
+}
