@@ -17,6 +17,12 @@ import {
 import { ThreatMapFxEngine, type FxInterceptEvent } from '~/utils/threatMapFx'
 
 type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'patches' | 'edge' | 'intel' | 'reports' | 'vault'
+const VALID_NAV_VIEWS: NavView[] = ['dashboard', 'ai-trace', 'incidents', 'patches', 'edge', 'intel', 'reports', 'vault']
+const ACTIVE_VIEW_STORAGE_KEY = 'lightshield_active_view'
+
+function isValidNavView(val: string | null | undefined): val is NavView {
+  return Boolean(val && VALID_NAV_VIEWS.includes(val as NavView))
+}
 
 const activeView = ref<NavView>('dashboard')
 const monitorScope = ref<'prod' | 'all'>('prod')
@@ -562,9 +568,38 @@ function applyPreset(p: (typeof presets)[number]) {
   form.payload = p.payload
 }
 
+function persistActiveView(v: NavView) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(ACTIVE_VIEW_STORAGE_KEY, v)
+  } catch {
+    // ignore
+  }
+  try {
+    const nextUrl =
+      v === 'dashboard'
+        ? `${window.location.pathname}${window.location.search}`
+        : `${window.location.pathname}${window.location.search}#${v}`
+    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== nextUrl) {
+      window.history.replaceState(null, '', nextUrl)
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function handleHashViewChange() {
+  if (typeof window === 'undefined') return
+  const hashView = window.location.hash.replace(/^#/, '').trim()
+  if (isValidNavView(hashView) && hashView !== activeView.value) {
+    switchView(hashView)
+  }
+}
+
 function switchView(v: NavView) {
   activeView.value = v
   sidebarOpenMobile.value = false
+  persistActiveView(v)
   if (v === 'intel') {
     refreshIntel().catch(() => {})
   } else if (v === 'patches') {
@@ -2442,6 +2477,9 @@ function syncPolling() {
   }
 }
 
+watch(activeView, (v) => {
+  persistActiveView(v)
+})
 watch(autoRefresh, () => syncPolling())
 watch(pulseWindow, () => {
   hoveredBucketIdx.value = null
@@ -2565,11 +2603,36 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener('hashchange', handleHashViewChange)
+  // Restore active page from URL hash (#edge, #patches, #intel...) or localStorage so refresh stays on current page!
+  try {
+    const hashView = window.location.hash.replace(/^#/, '').trim()
+    const savedView = window.localStorage.getItem(ACTIVE_VIEW_STORAGE_KEY)
+    const restored: NavView | null = isValidNavView(hashView)
+      ? hashView
+      : isValidNavView(savedView)
+        ? savedView
+        : null
+    if (restored && restored !== 'dashboard') {
+      activeView.value = restored
+      persistActiveView(restored)
+    }
+  } catch {
+    // ignore
+  }
+
   await refreshAll()
+  if (activeView.value === 'intel') {
+    await refreshIntel().catch(() => {})
+  } else if (activeView.value === 'patches') {
+    await refreshPatches().catch(() => {})
+  } else if (activeView.value === 'edge') {
+    await refreshEdgeWaf().catch(() => {})
+  }
   if (overview.value?.defaultTempBlockMinutes) {
     approveMinutes.value = Number(overview.value.defaultTempBlockMinutes)
   }
-  if (useGoogleMap.value) {
+  if (useGoogleMap.value && activeView.value === 'dashboard') {
     initGoogleMapIfNeeded()
   }
   syncCyberFxEngine()
@@ -2609,6 +2672,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener('hashchange', handleHashViewChange)
   window.removeEventListener('storage', handleVoiceBriefStorageSync)
   dismissAllIntrusionAlerts()
   stopCantoneseBriefing()
