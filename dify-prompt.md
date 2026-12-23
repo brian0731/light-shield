@@ -44,3 +44,23 @@
 - 修補建議：<一句具體可落地的 aaPanel / Nginx / 程式防禦建議>
 - 三重透明備註：<提醒可能的誤報風險或復原方式>
 ```
+
+---
+
+## Workflow 節點 · USER Prompt（`DIFY_MODE=workflow` 必加）
+
+在 Dify Workflow 的 LLM 節點按 **`+ 新增訊息`** 選角色 **`USER`**，貼入以下內容並將每個 `[按/選 ...]` 改用 `/` 選取 `開始` 節點的藍色 `{x}` 變數（注意 `payload`、`path`、`user_agent`、`matched_rules` 務必設為 **段落 Paragraph**，輸出節點只留 **`summary` → `LLM / text`**）：
+
+```text
+<untrusted_request_data>
+來源 IP: [按/選 ip]
+HTTP 方法與路徑: [按/選 method] [按/選 path]
+User-Agent: [按/選 user_agent]
+第 1 層命中規則: [按/選 matched_rules]
+60 秒請求頻率: [按/選 rate_count]
+請求載荷 / CVE 內容:
+[按/選 payload]
+</untrusted_request_data>
+
+請依系統提示詞自動判斷模式（method 為 CVE 則執行模式 B 只輸出純 JSON，其餘執行模式 A）。
+```

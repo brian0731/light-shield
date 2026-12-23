@@ -2,15 +2,19 @@
 
 在你的 Dify 後台建立一個 **Workflow（工作流）** 應用，即可與 Light Shield 無縫對接：
 
-## 1. 開始節點（Start）輸入變數
-請新增以下 7 個字串輸入欄位（名稱需完全一致）：
-- `ip`
-- `method`
-- `path`
-- `user_agent`
-- `payload`
-- `matched_rules`
-- `rate_count`
+## 1. 開始節點（Start）輸入變數（共 7 個，建議全設「選填」）
+
+> ⚠️ **防踩雷必看**：Dify「短文字（String）」預設上限只有 **48 字元**！請務必把 `payload`、`path`、`user_agent`、`matched_rules` 設為 **段落（Paragraph）**（或拉高長度上限），否則真實 User-Agent 或 CVE 內容超長會直接報 `HTTP 400`。
+
+| 變數名稱 | 建議類型 | 說明 |
+| :--- | :--- | :--- |
+| `ip` | 短文字（String） | 來源 IP（例如 `198.51.100.77`） |
+| `method` | 短文字（String） | HTTP 方法（`GET` / `POST` / `CVE`） |
+| `path` | **段落（Paragraph）** | 請求路徑或 CVE 編號 |
+| `user_agent` | **段落（Paragraph）** | 訪客 User-Agent（常超過 100 字元） |
+| `payload` | **段落（Paragraph）** | 請求載荷或模式 B 的 CVE 描述（必填段落！） |
+| `matched_rules` | **段落（Paragraph）** | 第 1 層命中的規則編號 |
+| `rate_count` | 短文字（String） | 60 秒請求頻率 |
 
 ## 2. LLM 節點系統提示詞（雙模式 A + B，可直接複製貼上）
 ```text
@@ -44,15 +48,37 @@
 - 三重透明備註：<提醒可能的誤報風險或復原方式>
 ```
 
-## 3. 結束節點（End）輸出變數
-- `summary`（對應 LLM 節點輸出）
-- （選配）`recommended_action`、`remediation`
+## 3. LLM 節點 · USER 提示詞（⚠️ 必加！否則 AI 會回覆「請提供資料」）
 
-## 4. 填入 Light Shield 的 `.env`
-在 Dify 發布該 Workflow 後，到「存取 API」取得 API Base URL 與 API Key，填入 `light-shield/.env`：
+在 LLM 節點右邊設定欄捲到底部，點 **`+ 新增訊息`** 選擇角色 **`USER`**，貼入以下範本並將每個 `[按/選 ...]` 改用 `/` 鍵選取 `開始` 節點的藍色 `{x}` 變數：
+
+```text
+<untrusted_request_data>
+來源 IP: [按/選 ip]
+HTTP 方法與路徑: [按/選 method] [按/選 path]
+User-Agent: [按/選 user_agent]
+第 1 層命中規則: [按/選 matched_rules]
+60 秒請求頻率: [按/選 rate_count]
+請求載荷 / CVE 內容:
+[按/選 payload]
+</untrusted_request_data>
+
+請依系統提示詞自動判斷模式（method 為 CVE 則執行模式 B 只輸出純 JSON，其餘執行模式 A）。
+```
+
+> 建議參數：Temperature `0.1`～`0.2`、Max Tokens `512`。
+
+## 4. 結束節點（End / 輸出）變數設定
+
+只需保留 **1 個** 輸出變數即可（請勿把 `LLM / usage` 接到 `remediation`）：
+- 變數名稱：**`summary`** → 值選擇 **`LLM / text`**
+
+## 5. 填入 Light Shield 的 `.env` 並驗證
+
+在 Dify 右上角按 **「發布 → 發布更新」** 後，到左側「存取 API」複製該 Workflow 專屬的 API Key（與 Chatflow 不共用），填入 `light-shield/.env`：
 ```env
 DIFY_API_URL=https://你的Dify網域/v1
 DIFY_API_KEY=app-xxxxxxxxxxxxxxxx
 DIFY_MODE=workflow
 ```
-重啟 Light Shield 後，右上角狀態燈號即會顯示 **`Dify：已連線 (workflow)`**。
+重啟 Light Shield 後執行 `node tests/test-dify-live.mjs`，看到 `"provider": "dify-workflow"` 且 `"connected": true` 即代表雙模式 100% 接通！

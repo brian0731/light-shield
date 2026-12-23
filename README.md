@@ -322,6 +322,30 @@ curl -skI --resolve your-domain.com:443:127.0.0.1 \
    - Chatflow 完整節點手冊（含雙模式虛擬補丁 JSON 與 `<untrusted_request_data>` 抗提示注入設計）：[`deploy/dify-chatflow-prompt.md`](deploy/dify-chatflow-prompt.md)
    - Workflow 完整節點手冊：[`deploy/dify-workflow-prompt.md`](deploy/dify-workflow-prompt.md)
    - 連線測試指令（自動遮蔽金鑰）：`node tests/test-dify-live.mjs`
+   - **Dify Workflow（`DIFY_MODE=workflow`）4 步實戰配置要點**：
+     1. **開始節點（Start）** 建立 7 個選填變數：`ip`、`method`、`rate_count`（短文字），以及 **`path`、`user_agent`、`payload`、`matched_rules`（⚠️ 務必設為「段落 Paragraph」，避免 Dify 短文字預設 48 字元上限報 HTTP 400！）**。
+     2. **LLM 節點 → SYSTEM 欄** 貼入下方雙模式 System Prompt。
+     3. **LLM 節點 → 按 `+ 新增訊息` 選 `USER` 欄** 貼入下方 User Prompt 並按 `/` 綁定 7 個藍色 `{x}` 變數。
+     4. **輸出節點（End）** 只留 1 個變數：**`summary` → `LLM / text`**（完成後務必點右上角「發布」並換上該 Workflow 的 API Key）。
+
+   <details>
+   <summary>📋 點擊展開直接複製：Dify Workflow LLM <code>USER</code> 提示詞（必加，否則 AI 看不到傳入日誌）</summary>
+
+   ```text
+   <untrusted_request_data>
+   來源 IP: [按/選 ip]
+   HTTP 方法與路徑: [按/選 method] [按/選 path]
+   User-Agent: [按/選 user_agent]
+   第 1 層命中規則: [按/選 matched_rules]
+   60 秒請求頻率: [按/選 rate_count]
+   請求載荷 / CVE 內容:
+   [按/選 payload]
+   </untrusted_request_data>
+
+   請依系統提示詞自動判斷模式（method 為 CVE 則執行模式 B 只輸出純 JSON，其餘執行模式 A）。
+   ```
+
+   </details>
 
    <details>
    <summary>📋 點擊展開直接複製：Dify AI 雙模式 System Prompt（模式 A 威脅分析 ＋ 模式 B 虛擬補丁 JSON，完整見 <code>dify-prompt.md</code>）</summary>
