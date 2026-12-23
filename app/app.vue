@@ -2903,6 +2903,9 @@ onUnmounted(() => {
                   <li><span class="txt-amber"><strong>在中間（40～69，黃）</strong></span> → 看右邊 5 條中文原因（如「雙重編碼」「10 分鐘內 404 太多」），可疑按 <strong>封 1 小時</strong>，正常就略過。</li>
                 </ul>
               </div>
+              <div class="m5d-guide-tldr">
+                <strong>💡 一句話記住：</strong>右邊點事件 → 看下面雷達圖顏色（<span class="txt-green"><strong>綠＝放行</strong></span>、<span class="txt-amber"><strong>黃＝看原因決定</strong></span>、<span class="txt-ember"><strong>紅＝永久封</strong></span>），就這麼簡單！
+              </div>
             </div>
 
             <div class="m5d-grid">
@@ -6660,6 +6663,16 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   gap: 4px;
   color: #cfd6e6;
   line-height: 1.45;
+}
+.m5d-guide-tldr {
+  grid-column: 1 / -1;
+  padding: 9px 14px;
+  border-radius: 9px;
+  background: rgba(0, 245, 196, 0.09);
+  border: 1px solid rgba(0, 245, 196, 0.38);
+  color: #e9f7f4;
+  font-size: 0.88rem;
+  letter-spacing: 0.02em;
 }
 @media (max-width: 1100px) {
   .m5d-guide-grid { grid-template-columns: 1fr; }
