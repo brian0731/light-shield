@@ -25,10 +25,13 @@ const NGINX_COMBINED_RE =
 const SSH_FAIL_RE =
   /(?:Failed password for (?:invalid user )?(\S+)|Invalid user (\S+)) from (\d{1,3}(?:\.\d{1,3}){3})/i
 
+const SSH_ACCEPT_RE =
+  /Accepted\s+(?:password|publickey|keyboard-interactive[^\s]*)\s+for\s+(\S+)\s+from\s+(\d{1,3}(?:\.\d{1,3}){3})/i
+
 const STATIC_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|mjs|woff2?|ttf|map)(?:\?.*)?$/i
 
 const SUSPICIOUS_HINT_RE =
-  /(\.\.[\/\\]|\/\.env\b|\/\.git|\/etc\/passwd|wp-admin|wp-login|phpmyadmin|union\s+select|'\s*or\s+1=1|<script|curl\s+http|sqlmap|nikto|nmap|masscan|ignore\s+previous\s+instructions|忽略之前.*指令)/i
+  /(\.\.[\/\\]|\/\.env\b|\/\.git|\/etc\/passwd|wp-admin|wp-login|phpmyadmin|union\s+select|'\s*or\s+1=1|<script|curl\s+http|sqlmap|nikto|nmap|masscan|allow_url_include|eval-stdin\.php|invokefunction|_ignition\/execute-solution|load_file\s*\(|into\s+outfile|information_schema|ignore\s+previous\s+instructions|忽略之前.*指令)/i
 
 export function parseNginxLine(line, logFileName = 'nginx') {
   const m = line.match(NGINX_COMBINED_RE)
@@ -54,6 +57,7 @@ export function parseNginxLine(line, logFileName = 'nginx') {
     method,
     path: reqPath,
     userAgent,
+    httpStatus: status,
     payload: `nginx_status=${status} file=${logFileName}`,
     source: 'aapanel-nginx',
     isTest: false
@@ -61,6 +65,19 @@ export function parseNginxLine(line, logFileName = 'nginx') {
 }
 
 export function parseSshLine(line) {
+  const accepted = line.match(SSH_ACCEPT_RE)
+  if (accepted) {
+    const [, user, ip] = accepted
+    return {
+      ip,
+      method: 'SSH',
+      path: '/ssh/login-accepted',
+      userAgent: 'openssh',
+      payload: `ssh_accepted_login user=${user} raw=${line.slice(0, 180)}`,
+      source: 'linux-ssh',
+      isTest: false
+    }
+  }
   const m = line.match(SSH_FAIL_RE)
   if (!m) return null
   const user = m[1] || m[2] || 'unknown'

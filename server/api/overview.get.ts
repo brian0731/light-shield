@@ -269,6 +269,10 @@ function buildMonitorTelemetry(
         hybridAction: ev.hybridAction,
         category: ev.matchedRules?.[0]?.category || ev.aiAnalysis?.attackType || '一般流量',
         reasonZh: ev.reasonZh,
+        httpStatus: ev.httpStatus ?? null,
+        breachSuspected: Boolean(ev.breachSuspected),
+        breachReasonZh: ev.breachReasonZh || '',
+        autoVirtualPatch: ev.autoVirtualPatch || null,
         geoLabel: geo?.label || '',
         geoLat: geo?.resolved && typeof geo.lat === 'number' ? geo.lat : null,
         geoLon: geo?.resolved && typeof geo.lon === 'number' ? geo.lon : null,
@@ -405,6 +409,10 @@ export default defineEventHandler(async (event) => {
     clientIp: event.context.shieldClientIp || '',
     dashboardAllowlistOnly: config.dashboardAllowlistOnly,
     defaultTempBlockMinutes: config.tempBlockMinutes,
+    autoDefense: {
+      autoPermanentBlockOnCritical: config.autoPermanentBlockOnCritical,
+      autoActivateVirtualPatch: config.autoActivateVirtualPatch
+    },
     nginxSync,
     complianceScore,
     stats: {

@@ -80,6 +80,12 @@ export function getShieldConfig(event?: H3Event) {
   const envTrustCf =
     getEnvValue('TRUST_CF_CONNECTING_IP', dotEnv) ??
     getEnvValue('NUXT_TRUST_CF_CONNECTING_IP', dotEnv)
+  const envAutoPermBlock =
+    getEnvValue('AUTO_PERMANENT_BLOCK_CRITICAL', dotEnv) ??
+    getEnvValue('NUXT_AUTO_PERMANENT_BLOCK_CRITICAL', dotEnv)
+  const envAutoVpatch =
+    getEnvValue('AUTO_ACTIVATE_VPATCH_ON_CRITICAL', dotEnv) ??
+    getEnvValue('NUXT_AUTO_ACTIVATE_VPATCH_ON_CRITICAL', dotEnv)
 
   return {
     difyApiUrl: getEnvValue('DIFY_API_URL', dotEnv) || String(rc.difyApiUrl || ''),
@@ -101,6 +107,8 @@ export function getShieldConfig(event?: H3Event) {
       envTrustCf !== undefined ? envTrustCf : rc.trustCfConnectingIp,
       false
     ),
+    autoPermanentBlockOnCritical: parseBooleanFlag(envAutoPermBlock, true),
+    autoActivateVirtualPatch: parseBooleanFlag(envAutoVpatch, true),
     googleMapsApiKey:
       getEnvValue('GOOGLE_MAPS_API_KEY', dotEnv) ||
       getEnvValue('NUXT_GOOGLE_MAPS_API_KEY', dotEnv) ||

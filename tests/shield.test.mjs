@@ -678,3 +678,72 @@ test('Phase 1 Virtual Patching compiles safe Nginx directives, rejects config in
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Breach detection triggers Red Alert ONLY on suspected successful compromise (HTTP 200 exploit or non-allowlisted SSH login), never on thwarted 403/404 scans', () => {
+  const allowlist = parseAllowlist('127.0.0.1,::1,223.19.144.251')
+
+  // 1. Thwarted attack (HTTP 403 or 404): blocked silently (auto-permanent ban + vpatch), NO breach Red Alert!
+  const blocked403 = evaluateLayer1(
+    {
+      ip: '203.0.113.50',
+      method: 'GET',
+      path: '/../../.env',
+      httpStatus: 403,
+      payload: 'nginx_status=403 file=aiecohk.log'
+    },
+    { allowlist, skipRateCheck: true }
+  )
+  assert.equal(blocked403.hybridAction, 'AUTO_TEMP_BLOCK')
+  assert.equal(blocked403.breachSuspected, false)
+
+  const notFound404 = evaluateLayer1(
+    {
+      ip: '203.0.113.51',
+      method: 'GET',
+      path: '/.env',
+      payload: 'nginx_status=404 file=aiecohk.log'
+    },
+    { allowlist, skipRateCheck: true }
+  )
+  assert.equal(notFound404.hybridAction, 'AUTO_TEMP_BLOCK')
+  assert.equal(notFound404.breachSuspected, false)
+
+  // 2. Suspected successful compromise: CRITICAL exploit actually returned HTTP 200 -> breachSuspected === true!
+  const breached200 = evaluateLayer1(
+    {
+      ip: '203.0.113.52',
+      method: 'GET',
+      path: '/.env',
+      payload: 'nginx_status=200 file=site.log'
+    },
+    { allowlist, skipRateCheck: true }
+  )
+  assert.equal(breached200.severity, 'CRITICAL')
+  assert.equal(breached200.breachSuspected, true)
+
+  // 3. Non-allowlisted stranger succeeding at SSH login -> breachSuspected === true!
+  const strangerSsh = evaluateLayer1(
+    {
+      ip: '198.51.100.77',
+      method: 'SSH',
+      path: '/ssh/login-accepted',
+      payload: 'ssh_accepted_login user=root'
+    },
+    { allowlist, skipRateCheck: true }
+  )
+  assert.equal(strangerSsh.severity, 'CRITICAL')
+  assert.equal(strangerSsh.breachSuspected, true)
+
+  // 4. Admin allowlisted IP succeeding at SSH login -> ALLOW & NO breach alert!
+  const adminSsh = evaluateLayer1(
+    {
+      ip: '223.19.144.251',
+      method: 'SSH',
+      path: '/ssh/login-accepted',
+      payload: 'ssh_accepted_login user=root'
+    },
+    { allowlist, skipRateCheck: true }
+  )
+  assert.equal(adminSsh.decision, 'ALLOW')
+  assert.equal(adminSsh.breachSuspected, false)
+})

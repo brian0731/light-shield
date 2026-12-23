@@ -1792,17 +1792,22 @@ watch(
           ip: ev.ip,
           severity: ev.severity || 'HIGH',
           blocked: isBlocked,
-          statusLabel: isBlocked ? '⚡ 403 BLOCKED' : '👁️ NODE-0 REVIEW',
+          statusLabel: ev.autoVirtualPatch?.cveId
+            ? `🛡️ AUTO-BAN + ${ev.autoVirtualPatch.cveId}`
+            : isBlocked
+              ? '⚡ AUTO-BAN 403'
+              : '👁️ NODE-0 REVIEW',
           isDemo: Boolean(ev.isTest)
         })
       }
 
-      // Auto-trigger futuristic Red Intrusion Alert on new REAL PROD CRITICAL threats (45s anti-spam cooldown)
+      // Red Alert ONLY fires on SUSPECTED SUCCESSFUL BREACH (e.g. CRITICAL exploit returned HTTP 200,
+      // or non-allowlisted SSH Accepted login). Ordinary thwarted 403/404 attacks are handled silently
+      // via auto-permanent IP ban + auto-installed Virtual Patch!
       const nowTick = Date.now()
       if (
         !ev.isTest &&
-        String(ev.severity || '').toUpperCase() === 'CRITICAL' &&
-        ev.hybridAction !== 'ALLOW' &&
+        Boolean(ev.breachSuspected) &&
         !activeIntrusionAlert.value &&
         nowTick - lastRealAlertAtMs > 45_000
       ) {
@@ -1817,7 +1822,7 @@ watch(
             geoLon: typeof ev.geoLon === 'number' ? ev.geoLon : null,
             method: ev.method || 'GET',
             path: ev.path || '/',
-            category: ev.category || 'CRITICAL 高危入侵',
+            category: ev.breachReasonZh || ev.category || '疑似成功入侵跡象',
             severity: 'CRITICAL'
           })
         )
@@ -1963,6 +1968,10 @@ onUnmounted(() => {
           <div class="sb-stat-line">
             <span class="dot" :class="overview.database?.connected ? 'dot-green' : overview.database?.configured ? 'dot-red' : 'dot-amber'"></span>
             <span>MySQL DB：{{ overview.database?.connected ? 'Prisma 已連線' : overview.database?.configured ? '連線異常(降級)' : '本機 JSON' }}</span>
+          </div>
+          <div class="sb-stat-line">
+            <span class="dot" :class="overview.autoDefense?.autoPermanentBlockOnCritical ? 'dot-green' : 'dot-amber'"></span>
+            <span>自動永久封＋補丁：{{ overview.autoDefense?.autoPermanentBlockOnCritical && overview.autoDefense?.autoActivateVirtualPatch ? '靜默全自動' : '半自動' }}</span>
           </div>
           <div class="sb-stat-line">
             <span class="dot" :class="overview.auditIntegrity.valid ? 'dot-green' : 'dot-red'"></span>

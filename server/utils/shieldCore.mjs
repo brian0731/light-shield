@@ -291,12 +291,63 @@ export function evaluateLayer1(event, options = {}) {
   const allowlist = options.allowlist || parseAllowlist()
   const isAllowlisted = allowlist.includes(ip)
 
+  // Extract HTTP status code from explicit field or Nginx log payload (`nginx_status=200`)
+  const explicitStatus = Number(event.httpStatus)
+  const payloadStatusMatch = payload.match(/\bnginx_status=(\d{3})\b/i)
+  const httpStatus = Number.isFinite(explicitStatus) && explicitStatus >= 100
+    ? explicitStatus
+    : payloadStatusMatch
+      ? Number(payloadStatusMatch[1])
+      : null
+
+  // Special case: SSH Accepted login event from /var/log/auth.log
+  const isSshAcceptedLogin = /\bssh_accepted_login\b/i.test(payload) || path === '/ssh/login-accepted'
+  if (isSshAcceptedLogin && isAllowlisted) {
+    return {
+      ip,
+      method,
+      path,
+      userAgent,
+      payload: payload.slice(0, 600),
+      source,
+      isTest,
+      isAllowlisted,
+      httpStatus,
+      breachSuspected: false,
+      breachReasonZh: '',
+      rateCount: 1,
+      rateExceeded: false,
+      matchedCves: [],
+      matchedRules: [],
+      severity: 'LOW',
+      decision: 'ALLOW',
+      hybridAction: 'ALLOW',
+      reasonZh: `管理白名單 IP（${ip}）正常 SSH 登入，已放行且不觸發入侵警報。`,
+      triTransparent: {
+        self: `SSH 登入來源 ${ip} 屬於 0 號節點白名單。`,
+        partner: '正常管理員維護登入，絕不誤報或鎖定。',
+        environment: '僅記錄事件，不觸發紅警或封鎖。'
+      },
+      needsAiAnalysis: false
+    }
+  }
+
   const inspectText = `${method} ${path} ${userAgent} ${payload}`
   const builtinMatches = SHIELD_RULES.filter((rule) => rule.pattern.test(inspectText))
   const dynamicCveMatches = Array.isArray(options.dynamicIntel)
     ? matchDynamicCveRules(inspectText, options.dynamicIntel)
     : []
   const matchedRules = [...dynamicCveMatches, ...builtinMatches]
+  if (isSshAcceptedLogin && !isAllowlisted) {
+    matchedRules.unshift({
+      id: 'ssh_unauthorized_login_success',
+      category: 'SSH 未授權成功登入（疑似入侵）',
+      severity: 'CRITICAL',
+      confidence: 'CLEAR',
+      summaryZh: `偵測到非白名單陌生 IP（${ip}）成功登入 SSH！疑似帳號遭入侵，必須立即拉響紅色警報並核查主機。`,
+      remediationZh: '立即封鎖該 IP、強制踢除其 SSH Session（pkill -u / who）、更換密碼並檢查 ~/.ssh/authorized_keys。'
+    })
+  }
 
   const rate = options.skipRateCheck
     ? { count: 1, exceeded: false }
@@ -349,6 +400,28 @@ export function evaluateLayer1(event, options = {}) {
       : '僅記錄於本機審計與報表資料夾，無未授權系統改動。'
   }
 
+  // Determine whether this event indicates an ACTUAL / SUSPECTED SUCCESSFUL BREACH
+  // (Red Alert only fires on suspected breach; ordinary blocked 403/404 scans are handled silently via auto-ban + auto-vpatch!)
+  let breachSuspected = false
+  let breachReasonZh = ''
+  if (!isAllowlisted) {
+    if (Boolean(event.breachSuspected)) {
+      breachSuspected = true
+      breachReasonZh = String(event.breachReasonZh || '事件明確標記為疑似成功入侵跡象。')
+    } else if (isSshAcceptedLogin) {
+      breachSuspected = true
+      breachReasonZh = `非白名單來源 ${ip} 成功通過 SSH 驗證登入伺服器！`
+    } else if (
+      severity === 'CRITICAL' &&
+      hasClearMalicious &&
+      httpStatus !== null &&
+      (httpStatus === 200 || httpStatus === 201 || httpStatus === 206)
+    ) {
+      breachSuspected = true
+      breachReasonZh = `高危入侵載荷（${matchedRules[0]?.category || path}）竟然獲得伺服器 HTTP ${httpStatus} 回應，疑似已被成功滲透！`
+    }
+  }
+
   return {
     ip,
     method,
@@ -358,6 +431,9 @@ export function evaluateLayer1(event, options = {}) {
     source,
     isTest,
     isAllowlisted,
+    httpStatus,
+    breachSuspected,
+    breachReasonZh,
     rateCount: rate.count,
     rateExceeded: rate.exceeded,
     matchedCves: dynamicCveMatches.map((c) => ({
