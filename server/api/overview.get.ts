@@ -1,5 +1,5 @@
 import { getCircuitBreaker } from '../utils/circuitBreakerEngine.mjs'
-import { getGeoCache, getShieldStore } from '../utils/getStore'
+import { getEdgeWafStore, getGeoCache, getShieldStore } from '../utils/getStore'
 import { getDatabaseStatus, getHostAssetProfile, listVirtualPatches, queryTimelineEventsFromDb } from '../utils/prismaDb'
 import { getShieldConfig } from '../utils/runtimeConfig'
 import { buildTimelineBuckets, parseAllowlist } from '../utils/shieldCore.mjs'
@@ -438,6 +438,17 @@ export default defineEventHandler(async (event) => {
     },
     database,
     hostProfile,
+    edgeWaf: (() => {
+      const edgeStore = getEdgeWafStore()
+      const safe = edgeStore.getSafePublicConfig(config)
+      const st = edgeStore.readState()
+      return {
+        autoSyncOnBlock: safe.autoSyncOnBlock,
+        edgeoneActive: Boolean(safe.edgeone.enabled && safe.edgeone.configured),
+        cloudflareActive: Boolean(safe.cloudflare.enabled && safe.cloudflare.configured),
+        syncedIpCount: Object.keys(st.syncedIps || {}).length
+      }
+    })(),
     virtualPatches: {
       total: virtualPatches.length,
       active: virtualPatches.filter((p: any) => p.status === 'ACTIVE').length,

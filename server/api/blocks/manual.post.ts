@@ -1,6 +1,7 @@
 import { createError } from 'h3'
 import { isValidNginxIp } from '../../utils/auditStore.mjs'
-import { getGeoCache, getShieldStore } from '../../utils/getStore'
+import { syncBlockIpToEdges } from '../../utils/edgeWafEngine.mjs'
+import { getEdgeWafStore, getGeoCache, getShieldStore } from '../../utils/getStore'
 import { persistAuditToDb, persistBlockToDb } from '../../utils/prismaDb'
 import { getShieldConfig } from '../../utils/runtimeConfig'
 import { normalizeIp, parseAllowlist } from '../../utils/shieldCore.mjs'
@@ -61,14 +62,20 @@ export default defineEventHandler(async (event) => {
   })
 
   const cachedGeo = geoCache.getCached(ip)
-  await Promise.all([
-    persistBlockToDb(blockInfo, cachedGeo?.label || ''),
-    persistAuditToDb(auditEntry)
-  ]).catch(() => {})
+  const edgeStore = getEdgeWafStore()
+  const [edgeSync] = await Promise.all([
+    syncBlockIpToEdges({ ip, reasonZh, allowlist, envCfg: config, edgeStore }).catch(() => ({
+      attempted: false,
+      results: []
+    })),
+    persistBlockToDb(blockInfo, cachedGeo?.label || '').catch(() => {}),
+    persistAuditToDb(auditEntry).catch(() => {})
+  ])
 
   return {
     ok: true,
     blockInfo,
-    nginxSync
+    nginxSync,
+    edgeSync
   }
 })

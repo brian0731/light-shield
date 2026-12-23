@@ -1011,3 +1011,132 @@ test('Phase 4 Host Software Fingerprint accurately matches SemVer/multi-PHP rang
   assert.equal(allEval.items[0].hostMatch.status, 'AFFECTED')
   assert.equal(allEval.items[0].cveId, 'CVE-2024-4577')
 })
+
+test('Phase 5 Edge WAF Sync signs Tencent Cloud EdgeOne TC3-HMAC-SHA256, syncs block/unblock to EdgeOne & Cloudflare, protects allowlist, and degrades gracefully', async () => {
+  const {
+    EdgeWafStore,
+    signTencentCloudTc3Request,
+    syncBlockIpToEdges,
+    syncUnblockIpFromEdges
+  } = await import('../server/utils/edgeWafEngine.mjs')
+
+  // 1. Verify official TC3-HMAC-SHA256 signing headers
+  const signed = signTencentCloudTc3Request({
+    secretId: 'AKID_TEST_1234',
+    secretKey: 'SECRET_TEST_5678',
+    host: 'teo.intl.tencentcloudapi.com',
+    action: 'ModifySecurityIPGroup',
+    payloadJson: JSON.stringify({ ZoneId: 'zone-demo', Mode: 'append' }),
+    timestampSec: 1700000000
+  })
+  assert.equal(signed.url, 'https://teo.intl.tencentcloudapi.com/')
+  assert.ok(signed.headers.Authorization.startsWith('TC3-HMAC-SHA256 Credential=AKID_TEST_1234/2023-11-14/teo/tc3_request,'))
+  assert.equal(signed.headers['X-TC-Action'], 'ModifySecurityIPGroup')
+  assert.equal(signed.headers['X-TC-Version'], '2022-09-01')
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-shield-edge-test-'))
+  try {
+    const edgeStore = new EdgeWafStore(tmpDir)
+    edgeStore.saveStoredConfig({
+      autoSyncOnBlock: true,
+      edgeone: {
+        enabled: true,
+        endpoint: 'teo.intl.tencentcloudapi.com',
+        zoneId: 'zone-abc123',
+        groupId: '42',
+        groupName: 'light-shield-blocklist',
+        secretId: 'AKID_UNIT_TEST',
+        secretKey: 'SECRET_UNIT_TEST'
+      },
+      cloudflare: {
+        enabled: true,
+        zoneId: 'cf-zone-999',
+        apiToken: 'cf-token-unit-test'
+      }
+    })
+
+    // Secrets must be masked in public config
+    const safeCfg = edgeStore.getSafePublicConfig()
+    assert.ok(!JSON.stringify(safeCfg).includes('SECRET_UNIT_TEST'))
+    assert.ok(!JSON.stringify(safeCfg).includes('cf-token-unit-test'))
+
+    const eoSet = new Set()
+    const cfMap = new Map()
+    const mockFetcher = async (url, init) => {
+      const u = String(url)
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      if (u.includes('tencentcloudapi.com')) {
+        assert.equal(init.headers['X-TC-Action'], 'ModifySecurityIPGroup')
+        assert.equal(body.IPGroup.GroupId, 42)
+        for (const ip of body.IPGroup.Content) {
+          if (body.Mode === 'append') eoSet.add(ip)
+          if (body.Mode === 'remove') eoSet.delete(ip)
+        }
+        return { ok: true, status: 200, json: async () => ({ Response: { RequestId: 'req-1' } }) }
+      }
+      if (u.includes('api.cloudflare.com')) {
+        if (init.method === 'POST') {
+          cfMap.set('cf-rule-777', body.configuration.value)
+          return { ok: true, status: 200, json: async () => ({ success: true, result: { id: 'cf-rule-777' } }) }
+        }
+        if (init.method === 'DELETE') {
+          assert.ok(u.endsWith('/cf-rule-777'))
+          cfMap.delete('cf-rule-777')
+          return { ok: true, status: 200, json: async () => ({ success: true, result: { id: 'cf-rule-777' } }) }
+        }
+      }
+      return { ok: false, status: 500, json: async () => ({}) }
+    }
+
+    // 2. Allowlist anti-lockout guard: must NEVER push admin IP to CDN edge
+    const guarded = await syncBlockIpToEdges({
+      ip: '223.19.144.251',
+      allowlist: ['127.0.0.1', '223.19.144.251'],
+      edgeStore,
+      fetcher: mockFetcher
+    })
+    assert.equal(guarded.attempted, false)
+    assert.equal(guarded.blockedByAllowlistGuard, true)
+    assert.equal(eoSet.size, 0)
+
+    // 3. Block attacker IP -> pushed to BOTH EdgeOne & Cloudflare
+    const blk = await syncBlockIpToEdges({
+      ip: '203.0.113.88',
+      reasonZh: 'SQLi test block',
+      allowlist: ['127.0.0.1', '223.19.144.251'],
+      edgeStore,
+      fetcher: mockFetcher
+    })
+    assert.equal(blk.attempted, true)
+    assert.equal(blk.results.length, 2)
+    assert.ok(blk.results.every((r) => r.ok))
+    assert.equal(eoSet.has('203.0.113.88'), true)
+    assert.equal(cfMap.get('cf-rule-777'), '203.0.113.88')
+
+    // 4. Unblock attacker IP -> removed from BOTH EdgeOne & Cloudflare
+    const unblk = await syncUnblockIpFromEdges({
+      ip: '203.0.113.88',
+      edgeStore,
+      fetcher: mockFetcher
+    })
+    assert.equal(unblk.attempted, true)
+    assert.ok(unblk.results.every((r) => r.ok))
+    assert.equal(eoSet.has('203.0.113.88'), false)
+    assert.equal(cfMap.size, 0)
+
+    // 5. Graceful fallback when CDN API throws network error (never throws unhandled exception)
+    const failingFetcher = async () => {
+      throw new Error('ECONNREFUSED')
+    }
+    const degraded = await syncBlockIpToEdges({
+      ip: '198.51.100.55',
+      allowlist: ['127.0.0.1'],
+      edgeStore,
+      fetcher: failingFetcher
+    })
+    assert.equal(degraded.attempted, true)
+    assert.equal(degraded.results.every((r) => r.ok === false), true)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

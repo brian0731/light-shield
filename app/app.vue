@@ -16,7 +16,7 @@ import {
 } from '~/utils/redAlertEngine'
 import { ThreatMapFxEngine, type FxInterceptEvent } from '~/utils/threatMapFx'
 
-type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'patches' | 'intel' | 'reports' | 'vault'
+type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'patches' | 'edge' | 'intel' | 'reports' | 'vault'
 
 const activeView = ref<NavView>('dashboard')
 const monitorScope = ref<'prod' | 'all'>('prod')
@@ -174,6 +174,24 @@ const showAddPatchForm = ref(false)
 const patchTestResult = ref<any>(null)
 const cbTestBusy = ref(false)
 const cbTestResult = ref<any>(null)
+const edgeData = ref<any>(null)
+const edgeBusy = ref(false)
+const edgeDryRunResult = ref<any>(null)
+const edgeLiveTestResult = ref<any>(null)
+const edgeGuideTab = ref<'edgeone' | 'cloudflare'>('edgeone')
+const edgeForm = reactive({
+  autoSyncOnBlock: true,
+  edgeoneEnabled: false,
+  edgeoneEndpoint: 'teo.intl.tencentcloudapi.com',
+  edgeoneZoneId: '',
+  edgeoneGroupId: '',
+  edgeoneGroupName: 'light-shield-blocklist',
+  edgeoneSecretId: '',
+  edgeoneSecretKey: '',
+  cfEnabled: false,
+  cfZoneId: '',
+  cfApiToken: ''
+})
 const patchForm = reactive({
   cveId: '',
   ecosystem: 'NODEJS',
@@ -547,6 +565,112 @@ function switchView(v: NavView) {
     refreshIntel().catch(() => {})
   } else if (v === 'patches') {
     refreshPatches().catch(() => {})
+  } else if (v === 'edge') {
+    refreshEdgeWaf().catch(() => {})
+  }
+}
+
+async function refreshEdgeWaf() {
+  const res: any = await $fetch('/api/edge')
+  edgeData.value = res
+  const cfg = res?.config
+  if (cfg) {
+    edgeForm.autoSyncOnBlock = Boolean(cfg.autoSyncOnBlock)
+    edgeForm.edgeoneEnabled = Boolean(cfg.edgeone?.enabled)
+    edgeForm.edgeoneEndpoint = cfg.edgeone?.endpoint || 'teo.intl.tencentcloudapi.com'
+    edgeForm.edgeoneZoneId = cfg.edgeone?.zoneId || ''
+    edgeForm.edgeoneGroupId = cfg.edgeone?.groupId || ''
+    edgeForm.edgeoneGroupName = cfg.edgeone?.groupName || 'light-shield-blocklist'
+    edgeForm.cfEnabled = Boolean(cfg.cloudflare?.enabled)
+    edgeForm.cfZoneId = cfg.cloudflare?.zoneId || ''
+  }
+}
+
+async function saveEdgeWafConfig() {
+  edgeBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    await $fetch('/api/edge/config', {
+      method: 'POST',
+      body: {
+        autoSyncOnBlock: edgeForm.autoSyncOnBlock,
+        edgeone: {
+          enabled: edgeForm.edgeoneEnabled,
+          endpoint: edgeForm.edgeoneEndpoint,
+          zoneId: edgeForm.edgeoneZoneId.trim(),
+          groupId: edgeForm.edgeoneGroupId.trim(),
+          groupName: edgeForm.edgeoneGroupName.trim() || 'light-shield-blocklist',
+          secretId: edgeForm.edgeoneSecretId.trim(),
+          secretKey: edgeForm.edgeoneSecretKey.trim()
+        },
+        cloudflare: {
+          enabled: edgeForm.cfEnabled,
+          zoneId: edgeForm.cfZoneId.trim(),
+          apiToken: edgeForm.cfApiToken.trim()
+        }
+      }
+    })
+    // Clear plaintext secret inputs after save (server retains securely in 0600 local file)
+    edgeForm.edgeoneSecretId = ''
+    edgeForm.edgeoneSecretKey = ''
+    edgeForm.cfApiToken = ''
+    message.value = '已安全儲存 Phase 5 邊緣防火牆設定（密鑰已加密遮罩保存於本機 0600 設定檔）。'
+    await Promise.all([refreshEdgeWaf(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '儲存邊緣設定失敗'
+  } finally {
+    edgeBusy.value = false
+  }
+}
+
+async function testEdgeWafLive(provider: 'all' | 'edgeone' | 'cloudflare' = 'all') {
+  edgeBusy.value = true
+  edgeLiveTestResult.value = null
+  errorMessage.value = ''
+  try {
+    edgeLiveTestResult.value = await $fetch('/api/edge/test', {
+      method: 'POST',
+      body: { mode: 'live', provider }
+    })
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '連線測試失敗'
+  } finally {
+    edgeBusy.value = false
+  }
+}
+
+async function runEdgeWafDryRun() {
+  edgeBusy.value = true
+  errorMessage.value = ''
+  try {
+    edgeDryRunResult.value = await $fetch('/api/edge/test', {
+      method: 'POST',
+      body: { mode: 'dry-run' }
+    })
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '沙盒模擬失敗'
+  } finally {
+    edgeBusy.value = false
+  }
+}
+
+async function syncAllBlocksToEdge() {
+  edgeBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch('/api/edge/sync-all', { method: 'POST' })
+    if (res?.ok) {
+      message.value = res.messageZh || `已完成批次邊緣同步（共 ${res.totalIps} 個 IP）。`
+    } else {
+      errorMessage.value = res?.messageZh || '批次同步未完全成功，請檢視下方同步紀錄。'
+    }
+    await Promise.all([refreshEdgeWaf(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '批次同步失敗'
+  } finally {
+    edgeBusy.value = false
   }
 }
 
@@ -2523,6 +2647,21 @@ onUnmounted(() => {
             <span>虛擬補丁護盾</span>
             <span v-if="overview?.virtualPatches?.active" class="sb-tag live-tag">
               {{ overview.virtualPatches.active }}
+            </span>
+          </button>
+          <button
+            class="sb-item"
+            :class="{ active: activeView === 'edge' }"
+            @click="switchView('edge')"
+          >
+            <span class="sb-ico">🌐</span>
+            <span>CDN 邊緣防護</span>
+            <span
+              v-if="overview?.edgeWaf?.edgeoneActive || overview?.edgeWaf?.cloudflareActive"
+              class="sb-tag"
+              style="background: rgba(45, 212, 126, 0.22); color: #8af7be;"
+            >
+              SYNC
             </span>
           </button>
           <button
@@ -4837,6 +4976,362 @@ onUnmounted(() => {
                   />
                   <button class="ghost-sm nowrap-btn" @click="jumpToIntelPage">前往</button>
                 </div>
+              </div>
+            </div>
+          </section>
+        </template>
+
+        <!-- ================= VIEW 4B: PHASE 5 EDGE WAF SYNC (EDGEONE / CLOUDFLARE) ================= -->
+        <template v-else-if="activeView === 'edge'">
+          <section class="panel panel-ember">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember">PHASE 5 · CLOUDFLARE &amp; TENCENT EDGEONE BIDIRECTIONAL EDGE WAF SYNC</div>
+                <h2>CDN 邊緣防火牆雙向同步（連已快取首頁都直接於邊緣擋 403）</h2>
+                <p class="muted small">
+                  當你在 Light Shield 按下「手動封鎖／永久封鎖」或「一鍵解封」時，系統自動同步呼叫 <strong>騰訊雲 EdgeOne（TC3-HMAC-SHA256）</strong> 或 <strong>Cloudflare WAF API</strong>，將攻擊者直接攔在 CDN 邊緣之外（API 失敗自動優雅降級，絕不影響本機 Nginx 防護，白名單 IP 永不推送）。
+                </p>
+              </div>
+              <div class="row-actions">
+                <button class="btn-ember nowrap-btn" :disabled="edgeBusy" @click="runEdgeWafDryRun">
+                  {{ edgeBusy ? '執行中...' : '🧪 沙盒驗收模擬（免金鑰測封鎖→403→解封）' }}
+                </button>
+                <button class="btn-outline nowrap-btn" :disabled="edgeBusy" @click="syncAllBlocksToEdge">
+                  ⚡ 一鍵同步全部現有封鎖至邊緣
+                </button>
+              </div>
+            </div>
+
+            <!-- 4 Status KPI Cards -->
+            <div class="kpi-strip">
+              <div class="kpi-box">
+                <div class="kpi-head">
+                  <span>騰訊雲 EdgeOne (TEO)</span>
+                  <span
+                    class="delta"
+                    :class="edgeData?.config?.edgeone?.enabled && edgeData?.config?.edgeone?.configured ? 'delta-green' : 'delta-amber'"
+                  >
+                    {{ edgeData?.config?.edgeone?.enabled && edgeData?.config?.edgeone?.configured ? 'ACTIVE' : 'STANDBY' }}
+                  </span>
+                </div>
+                <strong class="kpi-val" style="font-size: 1.2rem;">
+                  {{ edgeData?.config?.edgeone?.configured ? (edgeData.config.edgeone.enabled ? '已連線啟用' : '已設定未開') : '尚未設定' }}
+                </strong>
+                <div class="kpi-sub mono">
+                  {{ edgeData?.config?.edgeone?.zoneId || '請於下方填入 ZoneId 與 GroupId' }}
+                </div>
+              </div>
+
+              <div class="kpi-box">
+                <div class="kpi-head">
+                  <span>Cloudflare WAF</span>
+                  <span
+                    class="delta"
+                    :class="edgeData?.config?.cloudflare?.enabled && edgeData?.config?.cloudflare?.configured ? 'delta-green' : 'delta-amber'"
+                  >
+                    {{ edgeData?.config?.cloudflare?.enabled && edgeData?.config?.cloudflare?.configured ? 'ACTIVE' : 'STANDBY' }}
+                  </span>
+                </div>
+                <strong class="kpi-val" style="font-size: 1.2rem;">
+                  {{ edgeData?.config?.cloudflare?.configured ? (edgeData.config.cloudflare.enabled ? '已連線啟用' : '已設定未開') : '尚未設定' }}
+                </strong>
+                <div class="kpi-sub mono">
+                  {{ edgeData?.config?.cloudflare?.zoneId || '選填（若網站使用 Cloudflare）' }}
+                </div>
+              </div>
+
+              <div class="kpi-box">
+                <div class="kpi-head">
+                  <span>雙向自動同步開關</span>
+                  <span class="delta" :class="edgeForm.autoSyncOnBlock ? 'delta-green' : 'delta-amber'">
+                    {{ edgeForm.autoSyncOnBlock ? 'AUTO ON' : 'MANUAL' }}
+                  </span>
+                </div>
+                <strong class="kpi-val" style="font-size: 1.2rem;">
+                  {{ edgeForm.autoSyncOnBlock ? '封鎖／解封自動同步' : '僅手動批次推送' }}
+                </strong>
+                <div class="kpi-sub">涵蓋手動封鎖、0 號簽核與一鍵解封</div>
+              </div>
+
+              <div class="kpi-box">
+                <div class="kpi-head">
+                  <span>已同步至邊緣 IP 數</span>
+                  <span class="delta delta-ember">EDGE 403</span>
+                </div>
+                <strong class="kpi-val">{{ edgeData?.syncedIpCount ?? 0 }}</strong>
+                <div class="kpi-sub">本機白名單 IP 強制排除防鎖死</div>
+              </div>
+            </div>
+
+            <!-- Dry-Run Sandbox Proof Card -->
+            <div v-if="edgeDryRunResult" class="cb-result-card">
+              <div class="row-between" style="flex-wrap: wrap; gap: 8px;">
+                <div class="row-badges">
+                  <span class="mini-tag mono" :class="edgeDryRunResult.passedExpectation ? 'tag-green' : 'tag-red'">
+                    {{ edgeDryRunResult.passedExpectation ? '✅ Phase 5 邊緣雙向同步驗收通過' : '❌ 驗收未通過' }}
+                  </span>
+                  <span class="mini-tag tag-amber mono">ISOLATED SANDBOX · 不影響正式 CDN</span>
+                </div>
+                <button class="ghost-sm" @click="edgeDryRunResult = null">關閉結果</button>
+              </div>
+              <div class="cb-metrics-row mono">
+                <div class="cb-metric-item">
+                  <span class="muted">模擬攻擊 IP</span>
+                  <strong>{{ edgeDryRunResult.testIp }}</strong>
+                </div>
+                <div class="cb-metric-item">
+                  <span class="muted">封鎖後 CDN 邊緣快取頁</span>
+                  <strong class="txt-ember">HTTP {{ edgeDryRunResult.statusWhileBlocked }} Forbidden</strong>
+                </div>
+                <div class="cb-metric-item">
+                  <span class="muted">一鍵解封後 CDN 邊緣頁</span>
+                  <strong class="txt-green">HTTP {{ edgeDryRunResult.statusAfterUnblock }} OK</strong>
+                </div>
+                <div class="cb-metric-item">
+                  <span class="muted">0 號節點白名單防鎖死</span>
+                  <strong class="txt-green">{{ edgeDryRunResult.allowlistProtected ? '✅ 已阻擋誤推' : '❌' }}</strong>
+                </div>
+              </div>
+              <div class="small muted mono" style="margin-top: 8px; word-break: break-all;">
+                API 簽章與呼叫軌跡：{{ (edgeDryRunResult.apiTrace || []).join(' → ') }}
+              </div>
+            </div>
+
+            <!-- Live Connection Test Output -->
+            <div v-if="edgeLiveTestResult" class="inspect-card" style="margin-top: 12px;">
+              <div class="row-between">
+                <div class="kicker-ember">LIVE CDN API CONNECTION TEST</div>
+                <button class="ghost-sm" @click="edgeLiveTestResult = null">關閉</button>
+              </div>
+              <p v-if="edgeLiveTestResult.error" class="small txt-ember" style="margin-top: 6px;">
+                {{ edgeLiveTestResult.error }}
+              </p>
+              <div v-for="(r, idx) in edgeLiveTestResult.results || []" :key="`etest-${idx}`" class="small" style="margin-top: 6px;">
+                <span class="mini-tag mono" :class="r.ok ? 'tag-green' : 'tag-red'">
+                  {{ r.provider?.toUpperCase() }} · {{ r.ok ? '連線成功' : '連線失敗' }}
+                </span>
+                <span style="margin-left: 8px;">{{ r.ok ? r.messageZh : r.error }}</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Interactive Nuxt Web Configuration Tool (EdgeOne + Cloudflare) -->
+          <section class="two-col">
+            <!-- Tencent Cloud EdgeOne Card -->
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>騰訊雲 EdgeOne（TEO 邊緣安全 IP 群組）</h2>
+                  <p class="muted small">使用官方 TC3-HMAC-SHA256 簽章，直接同步 `aieco.hk` 等 EdgeOne 站點 IP 群組。</p>
+                </div>
+                <label class="check-label">
+                  <input v-model="edgeForm.edgeoneEnabled" type="checkbox" />
+                  <span>啟用 EdgeOne 同步</span>
+                </label>
+              </div>
+
+              <div class="form-grid">
+                <label class="field span2">
+                  <span>API 端點（依你騰訊雲帳號版本選擇）</span>
+                  <select v-model="edgeForm.edgeoneEndpoint" class="input mono">
+                    <option value="teo.intl.tencentcloudapi.com">國際版 Tencent Cloud (teo.intl.tencentcloudapi.com)</option>
+                    <option value="teo.tencentcloudapi.com">中國站 / 預設 (teo.tencentcloudapi.com)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>站點 Zone ID</span>
+                  <input v-model="edgeForm.edgeoneZoneId" placeholder="例如 zone-2xxxxxxx" class="input mono" />
+                </label>
+                <label class="field">
+                  <span>安全 IP 群組 Group ID（純數字）</span>
+                  <input v-model="edgeForm.edgeoneGroupId" placeholder="例如 67" class="input mono" />
+                </label>
+                <label class="field span2">
+                  <span>IP 群組名稱（與控制台一致）</span>
+                  <input v-model="edgeForm.edgeoneGroupName" placeholder="light-shield-blocklist" class="input mono" />
+                </label>
+                <label class="field">
+                  <span>
+                    CAM SecretId
+                    <span v-if="edgeData?.config?.edgeone?.secretIdMasked" class="txt-green mono">
+                      （已存 {{ edgeData.config.edgeone.secretIdMasked }}）
+                    </span>
+                  </span>
+                  <input v-model="edgeForm.edgeoneSecretId" placeholder="留空代表保留已存金鑰" class="input mono" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>
+                    CAM SecretKey
+                    <span v-if="edgeData?.config?.edgeone?.hasSecretKey" class="txt-green mono">（已安全保存）</span>
+                  </span>
+                  <input v-model="edgeForm.edgeoneSecretKey" type="password" placeholder="留空代表保留已存密鑰" class="input mono" autocomplete="off" />
+                </label>
+              </div>
+
+              <div class="row-actions" style="margin-top: 12px; align-items: center;">
+                <button class="btn-ember nowrap-btn" :disabled="edgeBusy" @click="saveEdgeWafConfig">
+                  💾 儲存設定
+                </button>
+                <button class="btn-outline nowrap-btn" :disabled="edgeBusy" @click="testEdgeWafLive('edgeone')">
+                  🔌 測試 EdgeOne 連線
+                </button>
+                <label class="check-label" style="margin-left: auto;">
+                  <input v-model="edgeForm.autoSyncOnBlock" type="checkbox" />
+                  <span>封鎖／解封時自動同步</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Cloudflare WAF Card -->
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Cloudflare（WAF IP Access Rules）</h2>
+                  <p class="muted small">若旗下有網站掛載 Cloudflare，填入 Zone ID 與 API Token 即可同步雙向封鎖與解封。</p>
+                </div>
+                <label class="check-label">
+                  <input v-model="edgeForm.cfEnabled" type="checkbox" />
+                  <span>啟用 Cloudflare 同步</span>
+                </label>
+              </div>
+
+              <div class="form-grid">
+                <label class="field span2">
+                  <span>Cloudflare Zone ID</span>
+                  <input v-model="edgeForm.cfZoneId" placeholder="32 位十六進位 Zone ID" class="input mono" />
+                </label>
+                <label class="field span2">
+                  <span>
+                    Cloudflare API Token（需 Zone → Firewall Services → Edit）
+                    <span v-if="edgeData?.config?.cloudflare?.apiTokenMasked" class="txt-green mono">
+                      （已存 {{ edgeData.config.cloudflare.apiTokenMasked }}）
+                    </span>
+                  </span>
+                  <input v-model="edgeForm.cfApiToken" type="password" placeholder="留空代表保留已存 Token" class="input mono" autocomplete="off" />
+                </label>
+              </div>
+
+              <div class="row-actions" style="margin-top: 12px;">
+                <button class="btn-ember nowrap-btn" :disabled="edgeBusy" @click="saveEdgeWafConfig">
+                  💾 儲存設定
+                </button>
+                <button class="btn-outline nowrap-btn" :disabled="edgeBusy" @click="testEdgeWafLive('cloudflare')">
+                  🔌 測試 Cloudflare 連線
+                </button>
+              </div>
+
+              <div class="small muted" style="margin-top: 12px;">
+                🔒 <strong>安全邊界聲明：</strong>所有 API 金鑰僅以 <code>0600</code> 權限保存在伺服器本機 <code>data/edge-waf-config.json</code>（或 <code>.env</code>），絕不進入 Git，前端介面永不回傳明文密鑰。
+              </div>
+            </div>
+          </section>
+
+          <!-- Built-in Step-by-Step Setup Tutorial -->
+          <section class="panel" style="border-color: rgba(0, 212, 255, 0.32);">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember" style="color: #7df9ff;">STEP-BY-STEP TUTORIAL · 5 分鐘設定教學</div>
+                <h2>Phase 5 邊緣防火牆設定教學（照著做即可接通）</h2>
+              </div>
+              <div class="seg-group">
+                <button class="seg-btn" :class="{ active: edgeGuideTab === 'edgeone' }" @click="edgeGuideTab = 'edgeone'">
+                  騰訊雲 EdgeOne 教學（推薦）
+                </button>
+                <button class="seg-btn" :class="{ active: edgeGuideTab === 'cloudflare' }" @click="edgeGuideTab = 'cloudflare'">
+                  Cloudflare 教學
+                </button>
+              </div>
+            </div>
+
+            <div v-if="edgeGuideTab === 'edgeone'" class="p4-guide-box" style="margin-top: 0;">
+              <div class="p4-guide-title">🚀 騰訊雲 EdgeOne 4 步接通教學（以你的 aieco.hk 為例）</div>
+              <div class="p4-guide-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+                <div class="p4-guide-step">
+                  <strong>第 1 步：複製站點 Zone ID</strong>
+                  <p class="small muted">
+                    登入騰訊雲 EdgeOne 控制台 → 點進 <code>aieco.hk</code> → 在站點概覽頁複製 <strong>Zone ID</strong>（格式如 <code>zone-2xxxxxxx</code>），貼進上方「站點 Zone ID」。
+                  </p>
+                </div>
+                <div class="p4-guide-step">
+                  <strong>第 2 步：建 1 個 IP 群組並掛上「攔截 403」規則</strong>
+                  <p class="small muted">
+                    到 <strong>Web 防護 → 自訂規則 → IP 群組</strong>，新建群組取名 <code>light-shield-blocklist</code>（先放一個演練 IP 如 <code>192.0.2.1</code>），記下它的數字 <strong>Group ID</strong>；再到自訂規則新增 1 條：「<strong>來源 IP 屬於 <code>light-shield-blocklist</code> → 動作選 攔截（403）</strong>」。
+                  </p>
+                </div>
+                <div class="p4-guide-step">
+                  <strong>第 3 步：建立最小權限 CAM API 金鑰</strong>
+                  <p class="small muted">
+                    到騰訊雲 <strong>存取管理 (CAM) → 使用者 → 新建自訂子帳號</strong>（僅勾「程式存取」），只授予 <code>QcloudTEOFullAccess</code> 權限，複製產生的 <strong>SecretId</strong> 與 <strong>SecretKey</strong> 貼進上方表單。
+                  </p>
+                </div>
+                <div class="p4-guide-step">
+                  <strong>第 4 步：儲存並按「🔌 測試 EdgeOne 連線」</strong>
+                  <p class="small muted">
+                    帳號是國際版選 <code>teo.intl.tencentcloudapi.com</code>、中國站選 <code>teo.tencentcloudapi.com</code> → 按 <strong>💾 儲存設定</strong> → 按 <strong>🔌 測試 EdgeOne 連線</strong> 顯示綠色「連線成功」就完成！之後每次封鎖／解封都會即時雙向同步！
+                  </p>
+                </div>
+              </div>
+              <div class="p4-guide-oneliner">
+                💡 <strong>一句話記住：</strong>建好 1 個 IP 群組掛上 403 規則 → 填進 ZoneId / GroupId / 金鑰 → 按測試連線變綠燈後，以後按「封鎖／解封」連 CDN 快取首頁都一起 403／恢復 200！
+              </div>
+            </div>
+
+            <div v-else class="p4-guide-box" style="margin-top: 0;">
+              <div class="p4-guide-title">☁️ Cloudflare 3 步接通教學</div>
+              <div class="p4-guide-grid">
+                <div class="p4-guide-step">
+                  <strong>第 1 步：複製 Zone ID</strong>
+                  <p class="small muted">
+                    登入 Cloudflare Dashboard → 點進目標網域 → 右下角 API 區塊直接複製 <strong>Zone ID</strong>。
+                  </p>
+                </div>
+                <div class="p4-guide-step">
+                  <strong>第 2 步：建立最小權限 API Token</strong>
+                  <p class="small muted">
+                    右上角頭像 → <strong>My Profile → API Tokens → Create Token → Custom Token</strong>，權限只加一條：<code>Zone → Firewall Services → Edit</code>，Zone Resources 選該網域即可。
+                  </p>
+                </div>
+                <div class="p4-guide-step">
+                  <strong>第 3 步：填入、儲存並測試連線</strong>
+                  <p class="small muted">
+                    把 Zone ID 與 Token 貼進上方 Cloudflare 卡片 → 勾選「啟用」→ 按 <strong>💾 儲存設定</strong> → 按 <strong>🔌 測試 Cloudflare 連線</strong> 亮綠燈即完成！
+                  </p>
+                </div>
+              </div>
+              <div class="p4-guide-oneliner">
+                💡 <strong>一句話記住：</strong>複製 Zone ID ＋ 建一條 Firewall Services Edit Token → 儲存並測試亮綠燈 → 封鎖與解封自動同步 Cloudflare 邊緣！
+              </div>
+            </div>
+          </section>
+
+          <!-- Recent Edge Sync Audit Logs -->
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>最近邊緣同步紀錄（最新 25 筆）</h2>
+                <p class="muted small">透明記錄每一次封鎖、解封與批次推送至 EdgeOne / Cloudflare 的結果。</p>
+              </div>
+              <button class="ghost-sm" @click="refreshEdgeWaf">重新整理</button>
+            </div>
+            <p v-if="!edgeData?.logs?.length" class="muted small">
+              尚無實際邊緣同步紀錄。設定完成並封鎖／解封任一 IP，或按上方「⚡ 一鍵同步全部現有封鎖至邊緣」後會即時顯示於此。
+            </p>
+            <div v-else class="list-rows">
+              <div v-for="(lg, idx) in edgeData.logs" :key="`elog-${idx}-${lg.timestamp}`" class="hist-row">
+                <div class="row-main">
+                  <div class="row-badges">
+                    <span class="chip-dark mono">{{ String(lg.provider || '').toUpperCase() }}</span>
+                    <span class="mini-tag mono" :class="lg.action === 'UNBLOCK' ? 'tag-green' : 'tag-amber'">
+                      {{ lg.action }}
+                    </span>
+                    <strong class="mono ip-bright">{{ lg.ip }}</strong>
+                    <span class="mini-tag" :class="lg.ok ? 'tag-green' : 'tag-red'">
+                      {{ lg.ok ? '成功' : '失敗（本機 Nginx 仍生效）' }}
+                    </span>
+                  </div>
+                  <div class="small muted">{{ lg.message }}</div>
+                </div>
+                <span class="small muted mono nowrap-btn">{{ formatLocalTime(lg.timestamp) }}</span>
               </div>
             </div>
           </section>

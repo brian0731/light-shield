@@ -1,5 +1,6 @@
 import { createError, getRouterParam } from 'h3'
-import { getShieldStore } from '../../utils/getStore'
+import { syncUnblockIpFromEdges } from '../../utils/edgeWafEngine.mjs'
+import { getEdgeWafStore, getShieldStore } from '../../utils/getStore'
 import { persistAuditToDb, persistUnblockToDb } from '../../utils/prismaDb'
 import { getShieldConfig } from '../../utils/runtimeConfig'
 import { parseAllowlist } from '../../utils/shieldCore.mjs'
@@ -26,10 +27,15 @@ export default defineEventHandler(async (event) => {
     note: '一步安，步步安：0 號節點手動回滾解封'
   })
 
-  await Promise.all([
-    persistUnblockToDb(ip, 'node0-human'),
-    persistAuditToDb(auditEntry)
-  ]).catch(() => {})
+  const edgeStore = getEdgeWafStore()
+  const [edgeSync] = await Promise.all([
+    syncUnblockIpFromEdges({ ip, envCfg: config, edgeStore }).catch(() => ({
+      attempted: false,
+      results: []
+    })),
+    persistUnblockToDb(ip, 'node0-human').catch(() => {}),
+    persistAuditToDb(auditEntry).catch(() => {})
+  ])
 
-  return { ip, removed, nginxSync }
+  return { ip, removed, nginxSync, edgeSync }
 })

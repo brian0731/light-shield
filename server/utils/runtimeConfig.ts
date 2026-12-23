@@ -128,6 +128,16 @@ export function getShieldConfig(event?: H3Event) {
     nvdApiKey:
       getEnvValue('NVD_API_KEY', dotEnv) ||
       getEnvValue('NUXT_NVD_API_KEY', dotEnv) ||
-      String(rc.nvdApiKey || '')
+      String(rc.nvdApiKey || ''),
+    // Phase 5: Optional Edge WAF bidirectional sync (Tencent Cloud EdgeOne & Cloudflare)
+    edgeSyncAutoOnBlock: parseBooleanFlag(getEnvValue('EDGE_SYNC_AUTO_ON_BLOCK', dotEnv), true),
+    edgeoneSecretId: getEnvValue('EDGEONE_SECRET_ID', dotEnv) || '',
+    edgeoneSecretKey: getEnvValue('EDGEONE_SECRET_KEY', dotEnv) || '',
+    edgeoneZoneId: getEnvValue('EDGEONE_ZONE_ID', dotEnv) || '',
+    edgeoneIpGroupId: getEnvValue('EDGEONE_IP_GROUP_ID', dotEnv) || '',
+    edgeoneIpGroupName: getEnvValue('EDGEONE_IP_GROUP_NAME', dotEnv) || 'light-shield-blocklist',
+    edgeoneEndpoint: getEnvValue('EDGEONE_ENDPOINT', dotEnv) || 'teo.tencentcloudapi.com',
+    cfApiToken: getEnvValue('CF_API_TOKEN', dotEnv) || '',
+    cfZoneId: getEnvValue('CF_ZONE_ID', dotEnv) || ''
   }
 }

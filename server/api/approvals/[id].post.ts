@@ -1,5 +1,6 @@
 import { createError, getRouterParam } from 'h3'
-import { getGeoCache, getShieldStore } from '../../utils/getStore'
+import { syncBlockIpToEdges } from '../../utils/edgeWafEngine.mjs'
+import { getEdgeWafStore, getGeoCache, getShieldStore } from '../../utils/getStore'
 import { persistApprovalToDb, persistAuditToDb, persistBlockToDb } from '../../utils/prismaDb'
 import { getShieldConfig } from '../../utils/runtimeConfig'
 import { parseAllowlist } from '../../utils/shieldCore.mjs'
@@ -55,6 +56,16 @@ export default defineEventHandler(async (event) => {
         { isTest: Boolean(item.isTest), permanent: isPermanent }
       )
       store.syncNginxBlocklist({ allowlist })
+      if (!item.isTest) {
+        const edgeStore = getEdgeWafStore()
+        void syncBlockIpToEdges({
+          ip: item.ip,
+          reasonZh: `0 號節點核准封鎖：${item.reasonZh}`,
+          allowlist,
+          envCfg: config,
+          edgeStore
+        }).catch(() => {})
+      }
       auditEntry = store.appendAudit({
         decision: 'DENY',
         risk: item.severity,
