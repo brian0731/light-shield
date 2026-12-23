@@ -248,17 +248,22 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
       nextIps = currentIps.filter((ip) => !removeSet.has(ip))
     }
 
-    const nextRules = existingRules.filter((r) => String(r?.Name || '') !== ruleName)
+    // Preserve all user-editable existing rules (skip output-only ManagedAccessRule)
+    const nextRules = existingRules.filter(
+      (r) => String(r?.Name || '') !== ruleName && String(r?.RuleType || '') !== 'ManagedAccessRule'
+    )
     if (nextIps.length > 0) {
       const prevRule = idx >= 0 ? existingRules[idx] : {}
+      const ruleType = prevRule?.RuleType || 'BasicAccessRule'
       const updatedRule = {
         ...(prevRule?.Id ? { Id: prevRule.Id } : {}),
         Name: ruleName,
         Condition: buildEdgeOneIpCondition(nextIps),
         Action: { Name: 'Deny' },
         Enabled: 'on',
-        RuleType: prevRule?.RuleType || 'BasicAccessRule',
-        Priority: Number(prevRule?.Priority || 50)
+        RuleType: ruleType,
+        // Per official TEO 2022-09-01 SDK: Priority is ONLY valid for PreciseMatchRule
+        ...(ruleType === 'PreciseMatchRule' ? { Priority: Number(prevRule?.Priority || 50) } : {})
       }
       nextRules.unshift(updatedRule)
     }
@@ -268,6 +273,8 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
       'ModifySecurityPolicy',
       {
         ...entityBody,
+        // Official TEO 2022-09-01 schema requires top-level SecurityConfig alongside SecurityPolicy
+        SecurityConfig: {},
         SecurityPolicy: {
           CustomRules: {
             Rules: nextRules

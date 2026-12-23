@@ -1075,12 +1075,16 @@ test('Phase 5 Edge WAF Sync signs Tencent Cloud EdgeOne TC3-HMAC-SHA256, syncs b
           return { ok: true, status: 200, json: async () => ({ Response: { SecurityPolicy: { CustomRules: { Rules: eoRules } } } }) }
         }
         assert.equal(action, 'ModifySecurityPolicy')
+        // Verify official TEO required top-level SecurityConfig is present
+        assert.ok(body.SecurityConfig && typeof body.SecurityConfig === 'object')
         eoRules = body.SecurityPolicy.CustomRules.Rules
         // Must NEVER wipe user's pre-existing custom rules!
         assert.ok(eoRules.some((r) => r.Name === 'KeepMyExistingRule'))
         eoSet.clear()
         const managed = eoRules.find((r) => r.Name === 'LightShield_AutoBlock')
         if (managed) {
+          assert.equal(managed.RuleType, 'BasicAccessRule')
+          assert.equal(managed.Priority, undefined)
           const m = String(managed.Condition || '').match(/in\s*\[([^\]]*)\]/i)
           if (m) {
             for (const ip of m[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)) {
