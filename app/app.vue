@@ -132,6 +132,7 @@ const intelBusy = ref(false)
 const patchBusy = ref(false)
 const manifoldTestBusy = ref(false)
 const manifoldTestResult = ref<any>(null)
+const showManifoldGuide = ref(true)
 const patchData = ref<any>(null)
 const showAddPatchForm = ref(false)
 const patchTestResult = ref<any>(null)
@@ -2856,6 +2857,51 @@ onUnmounted(() => {
                 >
                   返回實時監控
                 </button>
+                <button
+                  class="ghost-sm nowrap-btn"
+                  :class="{ 'is-on': showManifoldGuide }"
+                  @click="showManifoldGuide = !showManifoldGuide"
+                >
+                  {{ showManifoldGuide ? '📖 使用說明：開' : '📖 怎麼用？' }}
+                </button>
+              </div>
+            </div>
+
+            <!-- 3-Step Quick Usage Guide for 5D Pentagon Radar -->
+            <div v-if="showManifoldGuide" class="m5d-guide-grid">
+              <div class="m5d-guide-card">
+                <div class="m5d-guide-head">
+                  <span class="m5d-guide-step mono">STEP 1</span>
+                  <strong>平常不用管，有事才看</strong>
+                </div>
+                <p class="small muted">系統會自動對每筆進入的攻擊打分（0～100 分）：</p>
+                <ul class="m5d-guide-list small">
+                  <li><span class="txt-ember"><strong>70 分以上（紅色）</strong></span> → 系統已經自動幫你封 IP 了。</li>
+                  <li><span class="txt-amber"><strong>40～69 分（黃色）</strong></span> → 系統拿不準，等你判斷要不要封。</li>
+                  <li><span class="txt-green"><strong>39 分以下（青綠色）</strong></span> → 正常訪客，自動放行。</li>
+                </ul>
+              </div>
+              <div class="m5d-guide-card">
+                <div class="m5d-guide-head">
+                  <span class="m5d-guide-step mono">STEP 2</span>
+                  <strong>在右邊「AI 實時追蹤」點你想查的事件</strong>
+                </div>
+                <ul class="m5d-guide-list small">
+                  <li>右邊每筆事件旁邊會有 <code class="mono">5D 45</code> 或 <code class="mono">5D 82</code> 的小標籤。</li>
+                  <li>滑鼠點一下那筆事件 → 下面的五維雷達圖就會<strong>馬上變成那個 IP 的圖</strong>。</li>
+                  <li class="muted">（若剛才按過乾跑測試，先按右上角「返回實時監控」就會切回真實流量。）</li>
+                </ul>
+              </div>
+              <div class="m5d-guide-card">
+                <div class="m5d-guide-head">
+                  <span class="m5d-guide-step mono">STEP 3</span>
+                  <strong>看總分＋右邊 5 條白話原因直接決定</strong>
+                </div>
+                <ul class="m5d-guide-list small">
+                  <li><span class="txt-green"><strong>五角縮在中間（&lt; 40，青綠）</strong></span> → 多半是正常用戶誤觸，不用理它／放行。</li>
+                  <li><span class="txt-ember"><strong>五角拉很大（≥ 70，紅）</strong></span> → 尤其「跨生態系」或「累犯記憶」很高，確定是掃描器或慣犯，按詳情右上角 <strong>♾️ 永久封鎖</strong>。</li>
+                  <li><span class="txt-amber"><strong>在中間（40～69，黃）</strong></span> → 看右邊 5 條中文原因（如「雙重編碼」「10 分鐘內 404 太多」），可疑按 <strong>封 1 小時</strong>，正常就略過。</li>
+                </ul>
               </div>
             </div>
 
@@ -6573,6 +6619,50 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 /* Phase 2: 5D Orthogonal Manifold Radar Panel */
 .m5d-panel {
   border-color: rgba(0, 245, 196, 0.24);
+}
+.m5d-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.m5d-guide-card {
+  background: rgba(0, 245, 196, 0.045);
+  border: 1px solid rgba(0, 245, 196, 0.22);
+  border-radius: 10px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.m5d-guide-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #f0f5ff;
+  font-size: 0.88rem;
+}
+.m5d-guide-step {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(0, 245, 196, 0.16);
+  border: 1px solid rgba(0, 245, 196, 0.45);
+  color: #7efce4;
+  font-size: 0.7rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.m5d-guide-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #cfd6e6;
+  line-height: 1.45;
+}
+@media (max-width: 1100px) {
+  .m5d-guide-grid { grid-template-columns: 1fr; }
 }
 .m5d-grid {
   display: grid;
