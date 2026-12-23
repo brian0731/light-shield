@@ -181,6 +181,7 @@ const intelForm = reactive({
 })
 const message = ref('')
 const errorMessage = ref('')
+const lastUnblockedRecord = ref<{ ip: string; reasonZh: string; permanent: boolean } | null>(null)
 const lastSyncedAt = ref('')
 const nowMs = ref(Date.now())
 const approveMinutes = ref<number>(60)
@@ -1052,6 +1053,9 @@ async function submitManualBlock(override?: {
     message.value = isPermanent
       ? `已手動永久封鎖 ${targetIp}，並已同步寫入 Nginx 全站封鎖清單。`
       : `已手動封鎖 ${targetIp}（${formatDurationLabel(minutes)}），並已同步寫入 Nginx 全站封鎖清單。`
+    if (lastUnblockedRecord.value?.ip === targetIp) {
+      lastUnblockedRecord.value = null
+    }
     if (!override) {
       manualBlockForm.ip = ''
       manualBlockForm.reasonZh = ''
@@ -1066,12 +1070,22 @@ async function submitManualBlock(override?: {
   }
 }
 
+function isIpCurrentlyBlocked(ip: string) {
+  return (overview.value?.tempBlocks || []).some((b: any) => b.ip === ip)
+}
+
 async function unblockIp(ip: string) {
   busy.value = true
   message.value = ''
   errorMessage.value = ''
+  const existing = (overview.value?.tempBlocks || []).find((b: any) => b.ip === ip)
   try {
     await $fetch(`/api/blocks/${encodeURIComponent(ip)}`, { method: 'DELETE' })
+    lastUnblockedRecord.value = {
+      ip,
+      reasonZh: existing?.reasonZh || '解封後重新封鎖',
+      permanent: Boolean(existing?.permanent)
+    }
     message.value = `已手動解封 ${ip}（回滾完成並同步更新 Nginx 封鎖清單）。`
     await refreshAll()
   } catch (err: any) {
@@ -2442,7 +2456,45 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <div v-if="message" class="banner banner-ok">{{ message }}</div>
+      <div v-if="message" class="banner banner-ok">
+        <div class="row-between" style="gap: 10px; flex-wrap: wrap;">
+          <span>{{ message }}</span>
+          <div
+            v-if="lastUnblockedRecord && !isIpCurrentlyBlocked(lastUnblockedRecord.ip)"
+            class="row-actions"
+            style="align-items: center;"
+          >
+            <button
+              class="btn-ember nowrap-btn"
+              style="padding: 4px 10px; font-size: 0.76rem;"
+              :disabled="manualBusy"
+              @click="
+                submitManualBlock({
+                  ip: lastUnblockedRecord.ip,
+                  duration: '60',
+                  reasonZh: lastUnblockedRecord.reasonZh || '解封後重新封鎖 1 小時'
+                })
+              "
+            >
+              🔒 再封 1 小時
+            </button>
+            <button
+              class="btn-danger nowrap-btn"
+              style="padding: 4px 10px; font-size: 0.76rem;"
+              :disabled="manualBusy"
+              @click="
+                submitManualBlock({
+                  ip: lastUnblockedRecord.ip,
+                  duration: 'permanent',
+                  reasonZh: lastUnblockedRecord.reasonZh || '解封後重新永久封鎖'
+                })
+              "
+            >
+              ♾️ 重新永久封鎖
+            </button>
+          </div>
+        </div>
+      </div>
       <div v-if="errorMessage" class="banner banner-err">{{ errorMessage }}</div>
       <div v-if="voiceBriefBannerVisible && voiceBriefLastText" class="banner banner-voice">
         <div class="row-between" style="gap: 12px;">
@@ -3573,16 +3625,59 @@ onUnmounted(() => {
               </div>
 
               <div v-if="overview.blockHistory?.length" class="sub-section">
-                <h3>近期已到期／已解封紀錄</h3>
-                <div v-for="(hist, idx) in overview.blockHistory.slice(0, 8)" :key="`${hist.ip}-${hist.endedAt}-${idx}`" class="hist-row">
+                <h3>近期已到期／已解封紀錄（可一鍵重新封鎖）</h3>
+                <div
+                  v-for="(hist, idx) in overview.blockHistory.slice(0, 15)"
+                  :key="`${hist.ip}-${hist.endedAt}-${idx}`"
+                  class="hist-row"
+                  style="gap: 10px; flex-wrap: wrap;"
+                >
                   <div class="row-main">
-                    <code class="mono">{{ hist.ip }}</code>
-                    <span class="mini-tag" :class="hist.endReason === 'MANUAL_UNBLOCK' ? 'tag-green' : 'tag-muted'" style="margin-left: 6px;">
-                      {{ hist.endReason === 'MANUAL_UNBLOCK' ? '0 號節點解封' : '到期解除' }}
-                    </span>
-                    <div class="small muted">{{ hist.reasonZh }}</div>
+                    <div class="row-badges">
+                      <code class="mono ip-bright">{{ hist.ip }}</code>
+                      <span class="mini-tag" :class="hist.endReason === 'MANUAL_UNBLOCK' ? 'tag-green' : 'tag-muted'">
+                        {{ hist.endReason === 'MANUAL_UNBLOCK' ? '0 號節點解封' : '到期解除' }}
+                      </span>
+                      <span v-if="isIpCurrentlyBlocked(hist.ip)" class="mini-tag tag-red">
+                        🔒 已重新封鎖中
+                      </span>
+                    </div>
+                    <div class="small muted">
+                      {{ hist.reasonZh }} · {{ formatLocalTime(hist.endedAt) }}
+                    </div>
                   </div>
-                  <span class="small muted nowrap-btn">{{ formatLocalTime(hist.endedAt) }}</span>
+                  <div class="row-actions" style="align-items: center;">
+                    <template v-if="!isIpCurrentlyBlocked(hist.ip)">
+                      <button
+                        class="btn-ember nowrap-btn"
+                        style="padding: 5px 10px; font-size: 0.76rem;"
+                        :disabled="manualBusy"
+                        @click="
+                          submitManualBlock({
+                            ip: hist.ip,
+                            duration: '60',
+                            reasonZh: hist.reasonZh || '解封後重新封鎖 1 小時'
+                          })
+                        "
+                      >
+                        🔒 再封 1 小時
+                      </button>
+                      <button
+                        class="btn-danger nowrap-btn"
+                        style="padding: 5px 10px; font-size: 0.76rem;"
+                        :disabled="manualBusy"
+                        @click="
+                          submitManualBlock({
+                            ip: hist.ip,
+                            duration: 'permanent',
+                            reasonZh: hist.reasonZh || '解封後重新永久封鎖'
+                          })
+                        "
+                      >
+                        ♾️ 永久再封
+                      </button>
+                    </template>
+                  </div>
                 </div>
               </div>
             </div>
