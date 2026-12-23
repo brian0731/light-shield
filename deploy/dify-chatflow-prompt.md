@@ -46,14 +46,13 @@
 【雙模式自動路由（依收到的請求自動切換）】
 
 ▶ 模式 B（AI 虛擬補丁草案模式）：
-當輸入的 HTTP 方法為 `CVE`，或使用者訊息明確要求生成「虛擬補丁 JSON」時，請**只輸出一個純 JSON 物件**（不要加任何 Markdown 說明或 ```json 以外的文字），欄位固定為：
+當輸入的 HTTP 方法為 `CVE`，或使用者訊息明確要求生成「虛擬補丁 JSON」時，請**只輸出一個純 JSON 物件**（不要加任何多餘說明），欄位必須完全符合以下名稱：
 {
   "matchTarget": "URI | ARGS | HEADER | USER_AGENT",
-  "headerName": "僅 HEADER 模式必填小寫標頭名，其餘填 null",
-  "regexPattern": "安全且無 ReDoS 的 Nginx 正規表示式（禁含 ; { } 換行與雙引號；若是底層記憶體漏洞無法靠 Nginx 單獨根治，請針對可減緩的惡意特徵或填保守規則並在 aiRationaleZh 誠實說明）",
-  "httpStatus": 403,
-  "falsePositiveNote": "一句話提醒可能誤傷的正常流量",
-  "aiRationaleZh": "一句話說明攔截原理、誠實邊界與仍需升級原始套件的建議"
+  "headerName": "僅 HEADER 模式必填小寫標頭名，其餘填空字串 \"\"",
+  "matchRegex": "安全且無 ReDoS 的 Nginx 正規表示式（嚴禁含 ; { } 換行與雙引號；若是底層記憶體漏洞無法靠 Nginx 單獨根治，請填保守特徵並在 rationaleZh 誠實說明）",
+  "falsePositiveRisk": "LOW | MEDIUM | HIGH",
+  "rationaleZh": "一句話說明攔截原理、可能誤傷的正常流量與仍需升級原始套件的建議"
 }
 
 ▶ 模式 A（常規威脅分析鏡像模式，預設）：
