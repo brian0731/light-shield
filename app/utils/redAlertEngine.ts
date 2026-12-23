@@ -709,12 +709,246 @@ export interface CantoneseBriefingResult {
   recentBlocked: number
   recentBreaches: number
   topRegion: string
+  topTarget: string
   topCategory: string
+}
+
+const COUNTRY_ZH_MAP: Record<string, string> = {
+  'united states': '美國',
+  'usa': '美國',
+  'us': '美國',
+  'china': '中國內地',
+  'hong kong': '香港',
+  'taiwan': '台灣',
+  'macao': '澳門',
+  'macau': '澳門',
+  'singapore': '新加坡',
+  'japan': '日本',
+  'south korea': '韓國',
+  'korea': '韓國',
+  'republic of korea': '韓國',
+  'germany': '德國',
+  'united kingdom': '英國',
+  'uk': '英國',
+  'france': '法國',
+  'netherlands': '荷蘭',
+  'the netherlands': '荷蘭',
+  'russia': '俄羅斯',
+  'russian federation': '俄羅斯',
+  'canada': '加拿大',
+  'australia': '澳洲',
+  'new zealand': '紐西蘭',
+  'india': '印度',
+  'brazil': '巴西',
+  'vietnam': '越南',
+  'thailand': '泰國',
+  'malaysia': '馬來西亞',
+  'indonesia': '印尼',
+  'philippines': '菲律賓',
+  'cambodia': '柬埔寨',
+  'ireland': '愛爾蘭',
+  'sweden': '瑞典',
+  'finland': '芬蘭',
+  'norway': '挪威',
+  'denmark': '丹麥',
+  'poland': '波蘭',
+  'ukraine': '烏克蘭',
+  'turkey': '土耳其',
+  'türkiye': '土耳其',
+  'italy': '意大利',
+  'spain': '西班牙',
+  'portugal': '葡萄牙',
+  'switzerland': '瑞士',
+  'belgium': '比利時',
+  'austria': '奧地利',
+  'czechia': '捷克',
+  'czech republic': '捷克',
+  'romania': '羅馬尼亞',
+  'bulgaria': '保加利亞',
+  'hungary': '匈牙利',
+  'greece': '希臘',
+  'lithuania': '立陶宛',
+  'latvia': '拉脫維亞',
+  'estonia': '愛沙尼亞',
+  'mexico': '墨西哥',
+  'argentina': '阿根廷',
+  'colombia': '哥倫比亞',
+  'chile': '智利',
+  'south africa': '南非',
+  'egypt': '埃及',
+  'nigeria': '尼日利亞',
+  'united arab emirates': '阿聯酋',
+  'saudi arabia': '沙地阿拉伯',
+  'israel': '以色列',
+  'iran': '伊朗',
+  'pakistan': '巴基斯坦',
+  'bangladesh': '孟加拉',
+  'panama': '巴拿馬',
+  'seychelles': '塞舌爾',
+  'luxembourg': '盧森堡'
+}
+
+const CITY_ZH_MAP: Record<string, string> = {
+  'ashburn': '阿什本',
+  'phoenix': '鳳凰城',
+  'north charleston': '北查爾斯頓',
+  'san jose': '聖荷西',
+  'los angeles': '洛杉磯',
+  'new york': '紐約',
+  'seattle': '西雅圖',
+  'dallas': '達拉斯',
+  'chicago': '芝加哥',
+  'miami': '邁阿密',
+  'atlanta': '亞特蘭大',
+  'san francisco': '三藩市',
+  'santa clara': '聖克拉拉',
+  'mountain view': '山景城',
+  'boardman': '俄勒岡',
+  'council bluffs': '愛荷華',
+  'columbus': '哥倫布',
+  'kansas city': '堪薩斯城',
+  'frankfurt': '法蘭克福',
+  'falkenstein': '法爾肯施泰因',
+  'nuremberg': '紐倫堡',
+  'berlin': '柏林',
+  'munich': '慕尼黑',
+  'amsterdam': '阿姆斯特丹',
+  'london': '倫敦',
+  'paris': '巴黎',
+  'dublin': '都柏林',
+  'stockholm': '斯德哥爾摩',
+  'helsinki': '赫爾辛基',
+  'warsaw': '華沙',
+  'moscow': '莫斯科',
+  'tokyo': '東京',
+  'osaka': '大阪',
+  'seoul': '首爾',
+  'singapore': '新加坡',
+  'hong kong': '香港',
+  'taipei': '台北',
+  'beijing': '北京',
+  'shanghai': '上海',
+  'shenzhen': '深圳',
+  'guangzhou': '廣州',
+  'hangzhou': '杭州',
+  'mumbai': '孟買',
+  'bengaluru': '班加羅爾',
+  'sydney': '悉尼',
+  'melbourne': '墨爾本',
+  'toronto': '多倫多',
+  'vancouver': '溫哥華',
+  'montreal': '蒙特利爾',
+  'sao paulo': '聖保羅',
+  'são paulo': '聖保羅',
+  'bangkok': '曼谷',
+  'kuala lumpur': '吉隆坡',
+  'jakarta': '雅加達',
+  'manila': '馬尼拉',
+  'hanoi': '河內',
+  'ho chi minh city': '胡志明市',
+  'dubai': '杜拜'
+}
+
+function translateGeoToChinese(rawGeo: string): string {
+  const cleaned = String(rawGeo || '')
+    .replace(/\s*\[(TEST|DRILL)\]/gi, '')
+    .trim()
+  if (!cleaned || /模擬|未知|unknown|local|內網|保留/i.test(cleaned)) return ''
+
+  const parts = cleaned.split(',').map((p) => p.trim()).filter(Boolean)
+  if (parts.length === 1) {
+    const low = parts[0].toLowerCase()
+    return COUNTRY_ZH_MAP[low] || CITY_ZH_MAP[low] || parts[0]
+  }
+  const cityRaw = parts[0]
+  const countryRaw = parts[parts.length - 1]
+  const countryZh = COUNTRY_ZH_MAP[countryRaw.toLowerCase()] || countryRaw
+  const cityZh = CITY_ZH_MAP[cityRaw.toLowerCase()] || ''
+
+  if (cityZh && cityZh !== countryZh) {
+    return `${countryZh}${cityZh}`
+  }
+  return countryZh
+}
+
+const SITE_LOG_ALIAS: Record<string, string> = {
+  aiecohk: 'aieco.hk 主站',
+  aiecohk_uat: 'aieco.hk 測試站',
+  good_price_nuxt: 'goods.aieco.hk',
+  lifebuoy: 'lifebuoy.aieco.hk',
+  ball_king: 'ball_king 站點',
+  lightshield: 'Light Shield 防護後台',
+  chukun: 'chukun 站點',
+  brian: 'brian 站點',
+  oak: 'oak 站點'
+}
+
+function extractTargetDomainAndArea(ev: any): string {
+  const method = String(ev?.method || '').toUpperCase()
+  const source = String(ev?.source || '').toLowerCase()
+  const reqPath = String(ev?.path || '')
+  const payload = String(ev?.payload || '')
+
+  if (method === 'SSH' || source.includes('ssh') || reqPath.startsWith('/ssh')) {
+    return '伺服器 SSH 登入端口'
+  }
+
+  let siteLabel = ''
+  const fileMatch = payload.match(/\bfile=([^\s,;]+)/i)
+  if (fileMatch?.[1]) {
+    const rawSite = fileMatch[1]
+      .replace(/\.error\.log$/i, '')
+      .replace(/\.log$/i, '')
+      .replace(/^node_/i, '')
+      .trim()
+    siteLabel = SITE_LOG_ALIAS[rawSite.toLowerCase()] || rawSite
+  } else {
+    const hostMatch = payload.match(/\bhost=([^\s,;]+)/i)
+    if (hostMatch?.[1]) siteLabel = hostMatch[1].trim()
+  }
+
+  let areaLabel = ''
+  const pLow = reqPath.toLowerCase()
+  if (/\.env|\.git|\.htaccess|backup\.sql|\.sql\.gz|meta-data/.test(pLow)) {
+    areaLabel = '機密設定檔位置'
+  } else if (/wp-admin|wp-login|phpmyadmin|admin|aspnet_webadmin/.test(pLow)) {
+    areaLabel = '管理後台入口'
+  } else if (/\.php|phpunit|eval-stdin|_ignition|think/.test(pLow)) {
+    areaLabel = 'PHP 系統路徑'
+  } else if (/\/api\/|graphql/.test(pLow)) {
+    areaLabel = 'API 接口位置'
+  } else if (/login|auth|signin/.test(pLow)) {
+    areaLabel = '登入驗證頁'
+  } else if (/\/blog\/|\/products\//.test(pLow)) {
+    areaLabel = '前台內容頁面'
+  }
+
+  if (siteLabel && areaLabel) return `${siteLabel} 嘅${areaLabel}`
+  if (siteLabel) return `${siteLabel} 網站`
+  if (areaLabel) return `網站${areaLabel}`
+  return ''
+}
+
+function humanizeAttackCategory(rawCat: string): string {
+  const c = String(rawCat || '').trim()
+  if (!c || c === '一般流量') return ''
+  const low = c.toLowerCase()
+  if (/sql|mysql/.test(low)) return 'SQL 資料庫注入攻擊'
+  if (/ssh|brute/.test(low)) return 'SSH 密碼暴力破解'
+  if (/rce|php-cgi|phpunit|thinkphp|ignition|command/.test(low)) return '遠端程式碼執行探測'
+  if (/traversal|機密|secret|\.env|路徑穿越/.test(low)) return '路徑穿越與機密竊取探測'
+  if (/xss|script/.test(low)) return '跨站腳本注入探測'
+  if (/prompt|提示注入|ai/.test(low)) return 'AI 提示注入攻擊'
+  if (/middleware|bypass|驗證繞過/.test(low)) return '身分驗證繞過探測'
+  if (/5d|高維/.test(low)) return '高維混淆異常掃描'
+  if (/scan|探測|掃描|後台/.test(low)) return '自動化漏洞掃描'
+  return c.replace(/\(.*?\)/g, '').trim()
 }
 
 /**
  * Build a natural Hong Kong Cantonese (zh-HK) spoken status summary
- * of the latest 5-minute attack posture and overall defense readiness.
+ * of the latest 5-minute attack posture with Chinese region names,
+ * attacked domain/location, and humanized attack type.
  */
 export function buildCantoneseStatusBriefing(input: CantoneseBriefingInput): CantoneseBriefingResult {
   const windowMinutes = Math.max(1, Number(input.windowMinutes || 5))
@@ -722,8 +956,8 @@ export function buildCantoneseStatusBriefing(input: CantoneseBriefingInput): Can
   const cutoff = now - windowMinutes * 60 * 1000
   const feed = Array.isArray(input.liveFeed) ? input.liveFeed : []
 
-  const recentThreats = feed.filter((ev) => {
-    if (!ev || ev.hybridAction === 'ALLOW') return false
+  const allThreats = feed.filter((ev) => ev && ev.hybridAction !== 'ALLOW')
+  const recentThreats = allThreats.filter((ev) => {
     const ts = Date.parse(String(ev.timestamp || ''))
     return Number.isFinite(ts) && ts >= cutoff
   })
@@ -734,27 +968,41 @@ export function buildCantoneseStatusBriefing(input: CantoneseBriefingInput): Can
   ).length
   const recentBreaches = recentThreats.filter((ev) => Boolean(ev.breachSuspected)).length
 
-  const regionCounts = new Map<string, number>()
-  const catCounts = new Map<string, number>()
-  for (const ev of recentThreats) {
-    const rawGeo = String(ev.geoLabel || '').replace(/\s*\[TEST\]/gi, '').trim()
-    const region = rawGeo ? rawGeo.split(',').pop()?.trim() || rawGeo : ''
-    if (region && !/模擬|未知|unknown|local/i.test(region)) {
-      regionCounts.set(region, (regionCounts.get(region) || 0) + 1)
+  const pickTopFrom = (list: any[]) => {
+    const regionCounts = new Map<string, number>()
+    const targetCounts = new Map<string, number>()
+    const catCounts = new Map<string, number>()
+    for (const ev of list) {
+      const regionZh = translateGeoToChinese(ev.geoLabel || '')
+      if (regionZh) regionCounts.set(regionZh, (regionCounts.get(regionZh) || 0) + 1)
+
+      const target = extractTargetDomainAndArea(ev)
+      if (target) targetCounts.set(target, (targetCounts.get(target) || 0) + 1)
+
+      const cat = humanizeAttackCategory(ev.category || '')
+      if (cat) catCounts.set(cat, (catCounts.get(cat) || 0) + 1)
     }
-    const cat = String(ev.category || '').trim()
-    if (cat && cat !== '一般流量') {
-      catCounts.set(cat, (catCounts.get(cat) || 0) + 1)
+    return {
+      topRegion: [...regionCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '',
+      topTarget: [...targetCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '',
+      topCategory: [...catCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || ''
     }
   }
 
-  const topRegion = [...regionCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || ''
-  const topCategory = [...catCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || ''
+  const activeSummary = pickTopFrom(recentCount > 0 ? recentThreats : allThreats.slice(0, 5))
+  const { topRegion, topTarget, topCategory } = activeSummary
 
   const parts: string[] = [`光盾每${windowMinutes}分鐘廣東話安全簡報。`]
 
   if (recentCount === 0) {
     parts.push(`過去${windowMinutes}分鐘未有新增攻擊，系統平靜正常。`)
+    if (allThreats.length > 0 && (topRegion || topTarget || topCategory)) {
+      const latestBits: string[] = []
+      if (topRegion) latestBits.push(`來自${topRegion}`)
+      if (topTarget) latestBits.push(`針對${topTarget}`)
+      if (topCategory) latestBits.push(`屬於${topCategory}`)
+      parts.push(`對上一波紀錄${latestBits.join('，')}，已經妥善處理。`)
+    }
   } else {
     const blockedPhrase =
       recentBlocked === recentCount
@@ -764,12 +1012,12 @@ export function buildCantoneseStatusBriefing(input: CantoneseBriefingInput): Can
     if (recentBreaches > 0) {
       parts.push(`高度注意！有 ${recentBreaches} 宗疑似成功入侵跡象，請即刻處理紅色警報！`)
     }
-    if (topRegion && topCategory) {
-      parts.push(`主要攻擊來源來自 ${topRegion}，類型係 ${topCategory}。`)
-    } else if (topCategory) {
-      parts.push(`主要攻擊類型係 ${topCategory}。`)
-    } else if (topRegion) {
-      parts.push(`主要攻擊來源來自 ${topRegion}。`)
+    const detailBits: string[] = []
+    if (topRegion) detailBits.push(`主要來自${topRegion}`)
+    if (topTarget) detailBits.push(`攻擊位置集中喺${topTarget}`)
+    if (topCategory) detailBits.push(`類型係${topCategory}`)
+    if (detailBits.length > 0) {
+      parts.push(`${detailBits.join('，')}。`)
     }
   }
 
@@ -778,7 +1026,7 @@ export function buildCantoneseStatusBriefing(input: CantoneseBriefingInput): Can
   const pending = Number(input.pendingApprovals || 0)
   const tripped = Number(input.trippedPatches || 0)
 
-  parts.push(`目前全站 Nginx 封鎖緊 ${blocks} 個 IP，生效中虛擬補丁有 ${patches} 條。`)
+  parts.push(`目前全站封鎖緊 ${blocks} 個 IP，生效中虛擬補丁有 ${patches} 條。`)
 
   if (tripped > 0) {
     parts.push(`注意，誤殺熔斷安全閥已自動降級 ${tripped} 條補丁規則，請前往檢視。`)
@@ -795,6 +1043,7 @@ export function buildCantoneseStatusBriefing(input: CantoneseBriefingInput): Can
     recentBlocked,
     recentBreaches,
     topRegion,
+    topTarget,
     topCategory
   }
 }
