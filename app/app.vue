@@ -48,27 +48,44 @@ const cyberFxEnabled = ref(true)
 const sessionInterceptCount = ref(0)
 const interceptTicker = ref<FxInterceptEvent[]>([])
 
-// Futuristic Red Intrusion Alert + Sound + Bilingual (EN + Cantonese) Defense Command state
-const activeIntrusionAlert = ref<IntrusionAlertPayload | null>(null)
-const alertNeutralizedState = ref(false)
+// Futuristic Multi-Window Split-Grid Red Intrusion Alert + Repeating Audio + Bilingual Defense HUD state
+interface ActiveAlertPane {
+  id: string
+  payload: IntrusionAlertPayload
+  ipBlockedDone: boolean
+  ipBlockedSummary: string
+  patchDone: boolean
+  patchBusy: boolean
+  patchStatusMsg: string
+  neutralized: boolean
+  closeTimer: ReturnType<typeof setTimeout> | null
+}
+
+const activeAlertPanes = ref<ActiveAlertPane[]>([])
 const alertSoundEnabled = ref(true)
 const alertVoiceEnabled = ref(true)
 const alertSirenMuted = ref(false)
 const alertLangMode = ref<AlertLangMode>('both')
-const alertIpBlockedDone = ref(false)
-const alertIpBlockedSummary = ref('')
-const alertPatchDone = ref(false)
-const alertPatchBusy = ref(false)
-const alertPatchStatusMsg = ref('')
-let lastRealAlertAtMs = 0
-let alertNeutralizeTimer: ReturnType<typeof setTimeout> | null = null
+const lastBreachAlertByIp = new Map<string, number>()
 
-const isRecommendedPatchLiveActive = computed(() => {
-  const key = activeIntrusionAlert.value?.recommendedPatch?.ruleKey
-  if (!key) return false
-  const activeKeys: string[] = overview.value?.virtualPatches?.activeRuleKeys || []
-  return activeKeys.includes(key)
+const unresolvedAlertCount = computed(
+  () => activeAlertPanes.value.filter((p) => !p.neutralized).length
+)
+const allAlertsNeutralized = computed(
+  () => activeAlertPanes.value.length > 0 && unresolvedAlertCount.value === 0
+)
+const alertGridClass = computed(() => {
+  const n = activeAlertPanes.value.length
+  if (n <= 1) return 'ra-grid-1'
+  if (n === 2) return 'ra-grid-2'
+  if (n <= 4) return 'ra-grid-4'
+  return 'ra-grid-6'
 })
+function isPatchLiveActiveFor(ruleKey?: string) {
+  if (!ruleKey) return false
+  const activeKeys: string[] = overview.value?.virtualPatches?.activeRuleKeys || []
+  return activeKeys.includes(ruleKey)
+}
 let gmapInstance: any = null
 let gmapProjectionOverlay: any = null
 let gmapOverlays: any[] = []
@@ -1457,14 +1474,37 @@ function triggerCyberDemoPulse() {
   })
 }
 
-function playIntrusionAudio(payload: IntrusionAlertPayload) {
+function buildVoiceSummaryForActivePanes() {
+  const unresolved = activeAlertPanes.value.filter((p) => !p.neutralized)
+  if (unresolved.length === 0) return null
+  if (unresolved.length === 1) {
+    return {
+      voiceEn: unresolved[0].payload.voiceEn,
+      voiceYue: unresolved[0].payload.voiceYue
+    }
+  }
+  const hasDrill = unresolved.every((p) => p.payload.isDrill)
+  return {
+    voiceEn: `${hasDrill ? 'Drill mode. ' : ''}Multi-vector Red Alert. ${unresolved.length} simultaneous intrusions detected. Ban attacker IPs and activate virtual patches in each window immediately.`,
+    voiceYue: `${hasDrill ? '多點防禦演習開始。' : ''}紅色警報！偵測到 ${unresolved.length} 個同時入侵攻擊，請逐格先封鎖來源 IP，再加入虛擬補丁護盾！`
+  }
+}
+
+function syncIntrusionAudioForActivePanes(forceRestart = false) {
+  const voiceSummary = buildVoiceSummaryForActivePanes()
+  if (!voiceSummary) {
+    stopAlertAudio()
+    alertSirenMuted.value = false
+    return
+  }
+  if (alertSirenMuted.value && !forceRestart) return
   stopAlertAudio()
   alertSirenMuted.value = false
   if (alertSoundEnabled.value) {
     startRedAlertSirenLoop(2400)
   }
   if (alertVoiceEnabled.value) {
-    startBilingualVoiceLoop(payload, () => alertLangMode.value)
+    startBilingualVoiceLoop(voiceSummary, () => alertLangMode.value)
   }
 }
 
@@ -1472,8 +1512,11 @@ function toggleAlertVoice() {
   alertVoiceEnabled.value = !alertVoiceEnabled.value
   if (!alertVoiceEnabled.value) {
     stopVoiceLoop()
-  } else if (activeIntrusionAlert.value && !alertNeutralizedState.value && !alertSirenMuted.value) {
-    startBilingualVoiceLoop(activeIntrusionAlert.value, () => alertLangMode.value)
+  } else if (unresolvedAlertCount.value > 0 && !alertSirenMuted.value) {
+    const voiceSummary = buildVoiceSummaryForActivePanes()
+    if (voiceSummary) {
+      startBilingualVoiceLoop(voiceSummary, () => alertLangMode.value)
+    }
   }
 }
 
@@ -1482,20 +1525,47 @@ function muteActiveSiren() {
   alertSirenMuted.value = true
 }
 
-function openIntrusionAlert(payload: IntrusionAlertPayload) {
-  if (alertNeutralizeTimer) {
-    clearTimeout(alertNeutralizeTimer)
-    alertNeutralizeTimer = null
+function openIntrusionAlert(payload: IntrusionAlertPayload, { replaceAll = false } = {}) {
+  if (replaceAll) {
+    for (const p of activeAlertPanes.value) {
+      if (p.closeTimer) clearTimeout(p.closeTimer)
+    }
+    activeAlertPanes.value = []
   }
-  alertNeutralizedState.value = false
-  alertIpBlockedDone.value = false
-  alertIpBlockedSummary.value = ''
-  alertPatchDone.value = false
-  alertPatchBusy.value = false
-  alertPatchStatusMsg.value = ''
-  alertSirenMuted.value = false
-  activeIntrusionAlert.value = payload
-  playIntrusionAudio(payload)
+
+  // Deduplicate identical active unresolved intrusion (same IP + path)
+  const dup = activeAlertPanes.value.find(
+    (p) => !p.neutralized && p.payload.ip === payload.ip && p.payload.path === payload.path
+  )
+  if (dup) {
+    syncIntrusionAudioForActivePanes(false)
+    return
+  }
+
+  // Cap cleanly at 6 simultaneous split-grid panes
+  if (activeAlertPanes.value.length >= 6) {
+    const neutralizedIdx = activeAlertPanes.value.findIndex((p) => p.neutralized)
+    if (neutralizedIdx >= 0) {
+      const removed = activeAlertPanes.value.splice(neutralizedIdx, 1)[0]
+      if (removed?.closeTimer) clearTimeout(removed.closeTimer)
+    } else {
+      return
+    }
+  }
+
+  const pane: ActiveAlertPane = {
+    id: `${payload.id}_${Math.random().toString(36).slice(2, 6)}`,
+    payload,
+    ipBlockedDone: false,
+    ipBlockedSummary: '',
+    patchDone: false,
+    patchBusy: false,
+    patchStatusMsg: '',
+    neutralized: false,
+    closeTimer: null
+  }
+  activeAlertPanes.value.push(pane)
+  syncIntrusionAudioForActivePanes(true)
 
   // Also launch a high-priority missile on the Threat Map if coordinates exist
   if (
@@ -1511,16 +1581,17 @@ function openIntrusionAlert(payload: IntrusionAlertPayload) {
       ip: payload.ip,
       severity: 'CRITICAL',
       blocked: false,
-      statusLabel: payload.isDrill ? '🚨 DRILL INTRUSION' : '🚨 CRITICAL ALERT',
+      statusLabel: payload.isDrill ? '🚨 DRILL INTRUSION' : '🚨 BREACH ALERT',
       isDemo: payload.isDrill
     })
   }
 }
 
-function triggerIntrusionDrill(scenarioKey = 'rce-php') {
+function triggerIntrusionDrill(scenarioKey = 'rce-php', { append = false } = {}) {
   const scenario =
     INTRUSION_DRILL_SCENARIOS.find((s) => s.key === scenarioKey) || INTRUSION_DRILL_SCENARIOS[0]
   const payload = buildIntrusionAlertPayload({
+    id: `drill_${scenario.key}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     isDrill: true,
     scenarioKey: scenario.key,
     ip: scenario.ip,
@@ -1532,137 +1603,191 @@ function triggerIntrusionDrill(scenarioKey = 'rce-php') {
     category: scenario.category,
     severity: scenario.severity
   })
-  openIntrusionAlert(payload)
+  openIntrusionAlert(payload, { replaceAll: !append })
+}
+
+function triggerMultiIntrusionDrill(count = 4) {
+  dismissAllIntrusionAlerts()
+  const list = INTRUSION_DRILL_SCENARIOS.slice(0, Math.min(count, INTRUSION_DRILL_SCENARIOS.length))
+  list.forEach((sc, idx) => {
+    const payload = buildIntrusionAlertPayload({
+      id: `drill_multi_${sc.key}_${Date.now()}_${idx}`,
+      isDrill: true,
+      scenarioKey: sc.key,
+      ip: sc.ip,
+      geoLabel: sc.geoLabel,
+      geoLat: sc.geoLat,
+      geoLon: sc.geoLon,
+      method: sc.method,
+      path: sc.path,
+      category: sc.category,
+      severity: sc.severity
+    })
+    openIntrusionAlert(payload, { replaceAll: false })
+  })
+}
+
+function appendNextDrillPane() {
+  if (activeAlertPanes.value.length >= 6) return
+  const usedKeys = new Set(activeAlertPanes.value.map((p) => p.payload.scenarioKey))
+  const nextSc =
+    INTRUSION_DRILL_SCENARIOS.find((s) => !usedKeys.has(s.key)) ||
+    INTRUSION_DRILL_SCENARIOS[activeAlertPanes.value.length % INTRUSION_DRILL_SCENARIOS.length]
+  const suffix = activeAlertPanes.value.length + 1
+  const uniqueIp = usedKeys.has(nextSc.key)
+    ? nextSc.ip.replace(/\.\d+$/, `.${Math.min(250, 110 + suffix * 17)}`)
+    : nextSc.ip
+  const payload = buildIntrusionAlertPayload({
+    id: `drill_add_${nextSc.key}_${Date.now()}_${suffix}`,
+    isDrill: true,
+    scenarioKey: nextSc.key,
+    ip: uniqueIp,
+    geoLabel: nextSc.geoLabel,
+    geoLat: nextSc.geoLat,
+    geoLon: nextSc.geoLon,
+    method: nextSc.method,
+    path: nextSc.path,
+    category: nextSc.category,
+    severity: nextSc.severity
+  })
+  openIntrusionAlert(payload, { replaceAll: false })
 }
 
 function replayIntrusionAudio() {
-  if (!activeIntrusionAlert.value) return
-  playIntrusionAudio(activeIntrusionAlert.value)
+  syncIntrusionAudioForActivePanes(true)
 }
 
-function dismissIntrusionAlert() {
-  stopAlertAudio()
-  if (alertNeutralizeTimer) {
-    clearTimeout(alertNeutralizeTimer)
-    alertNeutralizeTimer = null
+function dismissSingleAlertPane(paneId: string) {
+  const idx = activeAlertPanes.value.findIndex((p) => p.id === paneId)
+  if (idx < 0) return
+  const removed = activeAlertPanes.value.splice(idx, 1)[0]
+  if (removed?.closeTimer) clearTimeout(removed.closeTimer)
+  if (unresolvedAlertCount.value === 0) {
+    stopAlertAudio()
+    alertSirenMuted.value = false
+  } else {
+    syncIntrusionAudioForActivePanes(false)
   }
-  alertNeutralizedState.value = false
-  alertIpBlockedDone.value = false
-  alertIpBlockedSummary.value = ''
-  alertPatchDone.value = false
-  alertPatchStatusMsg.value = ''
-  alertSirenMuted.value = false
-  activeIntrusionAlert.value = null
 }
 
-function finalizeRedAlertResolved() {
-  const alert = activeIntrusionAlert.value
-  if (!alert) return
+function dismissAllIntrusionAlerts() {
   stopAlertAudio()
-  alertNeutralizedState.value = true
+  for (const p of activeAlertPanes.value) {
+    if (p.closeTimer) clearTimeout(p.closeTimer)
+  }
+  activeAlertPanes.value = []
+  alertSirenMuted.value = false
+}
+
+function finalizeSingleAlertPaneResolved(pane: ActiveAlertPane) {
+  pane.neutralized = true
+  const remaining = unresolvedAlertCount.value
+
+  if (remaining === 0) {
+    // LAST unresolved window solved -> STOP repeating siren & voice immediately!
+    stopAlertAudio()
+  }
   if (alertSoundEnabled.value) {
     playDefenseEngagedSound()
   }
   if (fxEngine && cyberFxEnabled.value) {
-    if (typeof alert.geoLat === 'number' && typeof alert.geoLon === 'number') {
+    if (typeof pane.payload.geoLat === 'number' && typeof pane.payload.geoLon === 'number') {
       fxEngine.launchMissile({
-        fromLat: alert.geoLat,
-        fromLon: alert.geoLon,
-        fromLabel: alert.geoLabel,
-        ip: alert.ip,
+        fromLat: pane.payload.geoLat,
+        fromLon: pane.payload.geoLon,
+        fromLabel: pane.payload.geoLabel,
+        ip: pane.payload.ip,
         severity: 'CRITICAL',
         blocked: true,
-        statusLabel: alert.recommendedPatch?.cveId
-          ? `🛡️ ${alert.recommendedPatch.cveId} 403`
+        statusLabel: pane.payload.recommendedPatch?.cveId
+          ? `🛡️ ${pane.payload.recommendedPatch.cveId} 403`
           : '🛡️ 403 NEUTRALIZED',
-        isDemo: alert.isDrill
+        isDemo: pane.payload.isDrill
       })
-    } else if (alert.isDrill) {
+    } else if (pane.payload.isDrill) {
       fxEngine.triggerDemoWave()
     }
   }
-  alertNeutralizeTimer = setTimeout(() => {
-    dismissIntrusionAlert()
-  }, 2400)
+
+  pane.closeTimer = setTimeout(() => {
+    dismissSingleAlertPane(pane.id)
+  }, remaining === 0 ? 2200 : 1600)
 }
 
 /**
- * STAGE 1: Block the attacking IP FIRST (keeps Red Alert popup & siren active until Stage 2 ADD Patch completes!).
+ * STAGE 1 (Per-Window): Block the attacking IP FIRST (keeps pane & siren active until Stage 2 ADD Patch completes!).
  */
-async function completeAlertStep1BanIp(duration: '60' | 'permanent') {
-  const alert = activeIntrusionAlert.value
-  if (!alert || alertIpBlockedDone.value) return
+async function completeAlertStep1BanIp(pane: ActiveAlertPane, duration: '60' | 'permanent') {
+  if (!pane || pane.ipBlockedDone) return
 
-  if (alert.isDrill) {
-    alertIpBlockedDone.value = true
-    alertIpBlockedSummary.value =
+  if (pane.payload.isDrill) {
+    pane.ipBlockedDone = true
+    pane.ipBlockedSummary =
       duration === 'permanent'
-        ? `✅ [演習] 已模擬永久封鎖 ${alert.ip} — 請接著完成步驟 2：ADD 專屬虛擬補丁護盾！`
-        : `✅ [演習] 已模擬封鎖 ${alert.ip}（1 小時）— 請接著完成步驟 2：ADD 專屬虛擬補丁護盾！`
+        ? `✅ [演習] 已模擬永久封鎖 ${pane.payload.ip} — 請執行步驟 2：ADD 補丁護盾！`
+        : `✅ [演習] 已模擬封鎖 ${pane.payload.ip}（1 小時）— 請執行步驟 2：ADD 補丁護盾！`
     if (alertSoundEnabled.value) playStageConfirmPing()
     return
   }
 
   await submitManualBlock({
-    ip: alert.ip,
+    ip: pane.payload.ip,
     duration,
-    reasonZh: `紅色警報步驟 1 緊急封鎖（${alert.category}）`
+    reasonZh: `紅色警報步驟 1 緊急封鎖（${pane.payload.category}）`
   })
-  alertIpBlockedDone.value = true
-  alertIpBlockedSummary.value =
+  pane.ipBlockedDone = true
+  pane.ipBlockedSummary =
     duration === 'permanent'
-      ? `✅ 已永久封鎖 ${alert.ip} 並寫入全站 Nginx 黑名單 — 請接著完成步驟 2：ADD 專屬虛擬補丁護盾！`
-      : `✅ 已封鎖 ${alert.ip}（1 小時）並寫入全站 Nginx 黑名單 — 請接著完成步驟 2：ADD 專屬虛擬補丁護盾！`
+      ? `✅ 已永久封鎖 ${pane.payload.ip} 並同步全站 Nginx — 請執行步驟 2：ADD 補丁護盾！`
+      : `✅ 已封鎖 ${pane.payload.ip}（1 小時）並同步全站 Nginx — 請執行步驟 2：ADD 補丁護盾！`
   if (alertSoundEnabled.value) playStageConfirmPing()
 }
 
 /**
- * STAGE 2: ADD & activate the matching Virtual Patch Shield -> stops siren, celebrates & closes popup!
+ * STAGE 2 (Per-Window): ADD & activate the matching Virtual Patch Shield -> neutralizes this window;
+ * stops repeating siren once ALL windows are solved!
  */
-async function completeAlertStep2AddPatch(forceReal = false) {
-  const alert = activeIntrusionAlert.value
-  if (!alert || !alertIpBlockedDone.value) return
+async function completeAlertStep2AddPatch(pane: ActiveAlertPane, forceReal = false) {
+  if (!pane || !pane.ipBlockedDone || pane.patchDone) return
 
-  // SSH / non-HTTP intrusion: confirm Port 22 lockdown check to resolve
-  if (!alert.recommendedPatch?.supported) {
-    alertPatchDone.value = true
-    alertPatchStatusMsg.value = '✅ 已確認 SSH（Port 22）防護處置與 IP 封鎖，正在解除紅色警報！'
-    finalizeRedAlertResolved()
+  if (!pane.payload.recommendedPatch?.supported) {
+    pane.patchDone = true
+    pane.patchStatusMsg = '✅ 已確認 SSH（Port 22）防護與 IP 封鎖，本視窗警報解除！'
+    finalizeSingleAlertPaneResolved(pane)
     return
   }
 
-  // Drill mode safe simulation (unless Node 0 explicitly chooses to write to real Nginx)
-  if (alert.isDrill && !forceReal) {
-    alertPatchDone.value = true
-    alertPatchStatusMsg.value = `✅ [演習模擬] 已 ADD 並開啟專屬補丁 ${alert.recommendedPatch.cveId}（DRILL 模式未修改真實伺服器 Nginx）`
-    finalizeRedAlertResolved()
+  if (pane.payload.isDrill && !forceReal) {
+    pane.patchDone = true
+    pane.patchStatusMsg = `✅ [演習模擬] 已 ADD ${pane.payload.recommendedPatch.cveId} 補丁護盾（DRILL 模式未修改真實 Nginx）`
+    finalizeSingleAlertPaneResolved(pane)
     return
   }
 
-  alertPatchBusy.value = true
-  alertPatchStatusMsg.value = ''
+  pane.patchBusy = true
+  pane.patchStatusMsg = ''
   try {
     const res: any = await $fetch('/api/patches/activate-for-alert', {
       method: 'POST',
       body: {
-        ruleKey: alert.recommendedPatch.ruleKey,
-        cveId: alert.recommendedPatch.cveId,
-        method: alert.method,
-        path: alert.path,
-        category: alert.category
+        ruleKey: pane.payload.recommendedPatch.ruleKey,
+        cveId: pane.payload.recommendedPatch.cveId,
+        method: pane.payload.method,
+        path: pane.payload.path,
+        category: pane.payload.category
       }
     })
     const nodeCnt = res?.nginxSync?.counts?.nodejs ?? res?.nginxSync?.activeCount ?? 0
     const phpCnt = res?.nginxSync?.counts?.php ?? res?.nginxSync?.activeCount ?? 0
-    alertPatchDone.value = true
-    alertPatchStatusMsg.value = `✅ 已核准並 ADD ${res?.item?.cveId || alert.recommendedPatch.cveId} 虛擬補丁護盾！Nginx 分流檔已同步（Node ${nodeCnt} 條 / PHP ${phpCnt} 條）。`
-    message.value = alertPatchStatusMsg.value
+    pane.patchDone = true
+    pane.patchStatusMsg = `✅ 已核准並 ADD ${res?.item?.cveId || pane.payload.recommendedPatch.cveId} 補丁護盾（Node ${nodeCnt} / PHP ${phpCnt} 條）。`
+    message.value = pane.patchStatusMsg
     await Promise.all([refreshAll(), refreshPatches()])
-    finalizeRedAlertResolved()
+    finalizeSingleAlertPaneResolved(pane)
   } catch (err: any) {
-    alertPatchStatusMsg.value = `❌ ADD 虛擬補丁失敗：${err?.data?.statusMessage || err?.message || '請檢查連線'}`
+    pane.patchStatusMsg = `❌ ADD 虛擬補丁失敗：${err?.data?.statusMessage || err?.message || '請檢查連線'}`
   } finally {
-    alertPatchBusy.value = false
+    pane.patchBusy = false
   }
 }
 
@@ -1802,16 +1927,17 @@ watch(
       }
 
       // Red Alert ONLY fires on SUSPECTED SUCCESSFUL BREACH (e.g. CRITICAL exploit returned HTTP 200,
-      // or non-allowlisted SSH Accepted login). Ordinary thwarted 403/404 attacks are handled silently
-      // via auto-permanent IP ban + auto-installed Virtual Patch!
+      // or non-allowlisted SSH Accepted login). Supports SIMULTANEOUS multi-window split-grid alerts
+      // when multiple distinct attacker IPs breach at the same time (45s cooldown per IP).
       const nowTick = Date.now()
+      const ipKey = String(ev.ip || 'unknown')
+      const lastForIp = lastBreachAlertByIp.get(ipKey) || 0
       if (
         !ev.isTest &&
         Boolean(ev.breachSuspected) &&
-        !activeIntrusionAlert.value &&
-        nowTick - lastRealAlertAtMs > 45_000
+        nowTick - lastForIp > 45_000
       ) {
-        lastRealAlertAtMs = nowTick
+        lastBreachAlertByIp.set(ipKey, nowTick)
         openIntrusionAlert(
           buildIntrusionAlertPayload({
             id: id,
@@ -1824,7 +1950,8 @@ watch(
             path: ev.path || '/',
             category: ev.breachReasonZh || ev.category || '疑似成功入侵跡象',
             severity: 'CRITICAL'
-          })
+          }),
+          { replaceAll: false }
         )
       }
     }
@@ -1849,8 +1976,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
-  stopAlertAudio()
-  if (alertNeutralizeTimer) clearTimeout(alertNeutralizeTimer)
+  dismissAllIntrusionAlerts()
   if (clockTimer) clearInterval(clockTimer)
   if (pollTimer) clearInterval(pollTimer)
   destroyCyberFxEngine()
@@ -2007,10 +2133,17 @@ onUnmounted(() => {
         <div class="cmd-right">
           <button
             class="ghost-sm alert-drill-btn nowrap-btn"
-            title="啟動未來感入侵紅色警報動畫、聲效與英文＋廣東話大字防禦演習（不影響真實防火牆）"
+            title="啟動單格未來感入侵紅色警報演習（不影響真實防火牆）"
             @click="triggerIntrusionDrill('rce-php')"
           >
             🚨 紅色警報演習
+          </button>
+          <button
+            class="ghost-sm alert-drill-btn nowrap-btn"
+            title="一次開啟 4 格分割視窗，模擬 4 組不同來源同時入侵的未來感紅色警報（不影響真實防火牆）"
+            @click="triggerMultiIntrusionDrill(4)"
+          >
+            ⊞ 4格多點演習
           </button>
           <button
             class="ghost-sm nowrap-btn"
@@ -3653,14 +3786,14 @@ onUnmounted(() => {
       </main>
     </div>
 
-    <!-- Futuristic Fullscreen Red Intrusion Alert + Sound + Big Bilingual (EN + Cantonese) Defense Command HUD -->
+    <!-- Futuristic Fullscreen Multi-Window Split-Grid Red Intrusion Alert Command Matrix -->
     <div
-      v-if="activeIntrusionAlert"
+      v-if="activeAlertPanes.length > 0"
       class="red-alert-overlay"
-      :class="{ 'is-neutralized': alertNeutralizedState }"
+      :class="{ 'is-neutralized': allAlertsNeutralized, 'is-multi': activeAlertPanes.length > 1 }"
       role="alertdialog"
       aria-modal="true"
-      aria-label="入侵紅色警報與緊急防禦指示"
+      aria-label="多視窗入侵紅色警報與緊急防禦指示"
     >
       <!-- Pulsing Full-Viewport Vignette + Scanline Sweep + Top/Bottom Cyber Hazard Stripes -->
       <div class="ra-vignette" aria-hidden="true"></div>
@@ -3668,324 +3801,360 @@ onUnmounted(() => {
       <div class="ra-hazard-bar ra-hazard-top mono" aria-hidden="true">
         <span>
           {{
-            alertNeutralizedState
-              ? '/// LIGHT SHIELD ENGAGED · THREAT NEUTRALIZED · 光盾防禦已啟動・威脅成功攔截 /// LIGHT SHIELD ENGAGED · THREAT NEUTRALIZED ///'
-              : activeIntrusionAlert.isDrill
-                ? '/// RED ALERT DRILL · INTRUSION SIMULATION · 紅色入侵防禦演習模式 /// RED ALERT DRILL · INTRUSION SIMULATION · 紅色入侵防禦演習模式 ///'
-                : '/// RED ALERT · CRITICAL INTRUSION DETECTED · 高危入侵紅色警報 /// RED ALERT · CRITICAL INTRUSION DETECTED · 高危入侵紅色警報 ///'
+            allAlertsNeutralized
+              ? '/// LIGHT SHIELD ENGAGED · ALL INTRUSIONS NEUTRALIZED · 全數威脅已攔截 /// LIGHT SHIELD ENGAGED · ALL INTRUSIONS NEUTRALIZED ///'
+              : activeAlertPanes.length > 1
+                ? `/// MULTI-VECTOR RED ALERT · ${unresolvedAlertCount} SIMULTANEOUS INTRUSIONS ACTIVE · 多點同時入侵紅色警報（${unresolvedAlertCount} 格待處理） ///`
+                : activeAlertPanes[0]?.payload.isDrill
+                  ? '/// RED ALERT DRILL · INTRUSION SIMULATION · 紅色入侵防禦演習模式 /// RED ALERT DRILL · INTRUSION SIMULATION · 紅色入侵防禦演習模式 ///'
+                  : '/// RED ALERT · CRITICAL INTRUSION DETECTED · 高危入侵紅色警報 /// RED ALERT · CRITICAL INTRUSION DETECTED · 高危入侵紅色警報 ///'
           }}
         </span>
       </div>
       <div class="ra-hazard-bar ra-hazard-bottom mono" aria-hidden="true">
         <span>
           {{
-            alertNeutralizedState
+            allAlertsNeutralized
               ? '/// NODE 0 DEFENSE CONFIRMED · ALL PERIMETERS SECURED · 全站邊界安全 ///'
-              : '/// NODE 0 IMMEDIATE ACTION REQUIRED · 請 0 號節點即刻依大字步驟啟動防禦 ///'
+              : `/// NODE 0 COMMAND MATRIX · ${unresolvedAlertCount} UNRESOLVED WINDOW(S) · 請逐格先封 IP 再 ADD 補丁護盾直至全部解決 ///`
           }}
         </span>
       </div>
 
-      <!-- Center Futuristic Holographic Command Card -->
-      <div class="ra-card">
-        <!-- Neutralized Success Screen -->
-        <template v-if="alertNeutralizedState">
-          <div class="ra-neutralized-box">
-            <div class="ra-neutral-icon">🛡️</div>
-            <div class="ra-neutral-en mono">INCIDENT RESOLVED · IP BANNED + VIRTUAL PATCH ACTIVE</div>
-            <div class="ra-neutral-yue">問題已徹底處置！已封鎖 IP ＋ 已開啟補丁護盾！</div>
-            <p class="ra-neutral-sub">
+      <!-- Multi-Window Shell: Global Command Strip + Adaptive 1 / 2 / 4 / 6 Split Grid -->
+      <div class="ra-multi-shell">
+        <!-- Global Multi-Window Command Bar -->
+        <div class="ra-global-bar">
+          <div class="ra-badges">
+            <span class="ra-badge-live mono" :class="{ 'is-drill': activeAlertPanes.every((p) => p.payload.isDrill) }">
+              <span class="ra-blink-dot"></span>
               {{
-                activeIntrusionAlert.isDrill
-                  ? '演習順利完成兩大步驟（DRILL MODE 未改動任何真實伺服器封鎖清單與日誌），警報即將自動關閉。'
-                  : `已封鎖來源 ${activeIntrusionAlert.ip} 並同步開啟 Nginx 虛擬補丁護盾，警報聲已停止，即將自動關閉視窗。`
+                activeAlertPanes.length > 1
+                  ? `MULTI-ALERT SPLIT GRID · ${unresolvedAlertCount} / ${activeAlertPanes.length} 格警戒中`
+                  : activeAlertPanes[0]?.payload.isDrill
+                    ? 'DRILL MODE · 防禦演習'
+                    : 'LIVE CRITICAL INTRUSION · 真實入侵'
               }}
-            </p>
-          </div>
-        </template>
-
-        <!-- Active Red Alert + Mandatory 2-Stage Resolution (Step 1 Ban IP -> Step 2 Add Patch -> Close) -->
-        <template v-else>
-          <div class="ra-top-strip">
-            <div class="ra-badges">
-              <span class="ra-badge-live mono" :class="{ 'is-drill': activeIntrusionAlert.isDrill }">
-                <span class="ra-blink-dot"></span>
-                {{ activeIntrusionAlert.isDrill ? 'DRILL MODE · 防禦演習' : 'LIVE CRITICAL INTRUSION · 真實入侵' }}
-              </span>
-              <span class="ra-badge-sev mono">{{ activeIntrusionAlert.severity }}</span>
-              <span class="ra-badge-cat">{{ activeIntrusionAlert.category }}</span>
-              <span v-if="!alertSirenMuted && alertSoundEnabled" class="ra-siren-live mono">
-                🔊 警報循環中 · SIREN ACTIVE
-              </span>
-            </div>
-
-            <div class="ra-controls">
-              <!-- Language Switcher: EN + Cantonese / Cantonese / English -->
-              <div class="seg-group" role="tablist" aria-label="防禦指示語言">
-                <button class="seg-btn" :class="{ active: alertLangMode === 'both' }" @click="alertLangMode = 'both'">
-                  EN + 廣東話
-                </button>
-                <button class="seg-btn" :class="{ active: alertLangMode === 'yue' }" @click="alertLangMode = 'yue'">
-                  廣東話
-                </button>
-                <button class="seg-btn" :class="{ active: alertLangMode === 'en' }" @click="alertLangMode = 'en'">
-                  English
-                </button>
-              </div>
-              <button
-                class="ghost-sm nowrap-btn"
-                :class="{ 'is-on': alertVoiceEnabled }"
-                @click="toggleAlertVoice"
-              >
-                {{ alertVoiceEnabled ? '🗣️ 雙語語音循環：開' : '🗣️ 語音：關' }}
-              </button>
-              <button v-if="alertSirenMuted" class="ghost-sm nowrap-btn" @click="replayIntrusionAudio">🔊 恢復警報聲</button>
-              <button v-else class="ghost-sm nowrap-btn" @click="muteActiveSiren">🔇 暫停警報聲</button>
-              <button
-                class="ghost-sm nowrap-btn ra-override-btn"
-                title="僅供緊急略過（建議依序完成步驟 1 封鎖 IP → 步驟 2 ADD 補丁護盾再自動關閉）"
-                @click="dismissIntrusionAlert"
-              >
-                Node 0 強制關閉
-              </button>
-            </div>
-          </div>
-
-          <!-- BIG HEADLINES (English + Cantonese) -->
-          <div class="ra-hero">
-            <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="ra-title-en mono">
-              {{ activeIntrusionAlert.headlineEn }}
-            </div>
-            <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'" class="ra-title-yue">
-              🚨 {{ activeIntrusionAlert.headlineYue }}
-            </div>
-            <div class="ra-telemetry mono">
-              <span><strong>SOURCE IP:</strong> {{ activeIntrusionAlert.ip }}</span>
-              <span><strong>ORIGIN:</strong> {{ activeIntrusionAlert.geoLabel }}</span>
-              <span><strong>VECTOR:</strong> {{ activeIntrusionAlert.method }} {{ activeIntrusionAlert.path }}</span>
-            </div>
-          </div>
-
-          <!-- Drill Scenario Switcher (only shown in Drill Mode) -->
-          <div v-if="activeIntrusionAlert.isDrill" class="ra-drill-bar">
-            <span class="small muted mono">切換演習情境：</span>
-            <button
-              v-for="sc in INTRUSION_DRILL_SCENARIOS"
-              :key="sc.key"
-              class="ghost-sm nowrap-btn"
-              :class="{ 'is-on': activeIntrusionAlert.scenarioKey === sc.key }"
-              @click="triggerIntrusionDrill(sc.key)"
-            >
-              {{ sc.label }}
-            </button>
-          </div>
-
-          <!-- MANDATORY 2-STAGE RESOLUTION PIPELINE: STEP 1 BAN IP -> STEP 2 ADD VIRTUAL PATCH -> AUTO CLOSE -->
-          <div class="ra-pipeline">
-            <div class="ra-pipe-step" :class="{ 'is-done': alertIpBlockedDone, 'is-current': !alertIpBlockedDone }">
-              <span class="ra-pipe-num mono">{{ alertIpBlockedDone ? '✓' : '1' }}</span>
-              <div>
-                <div class="ra-pipe-title">步驟 1 · 先封鎖攻擊 IP</div>
-                <div class="ra-pipe-sub mono">{{ alertIpBlockedDone ? 'DONE · IP ISOLATED' : 'ACTION REQUIRED NOW' }}</div>
-              </div>
-            </div>
-            <div class="ra-pipe-arrow mono" :class="{ 'is-ready': alertIpBlockedDone }">━━►</div>
-            <div
-              class="ra-pipe-step"
-              :class="{ 'is-done': alertPatchDone, 'is-current': alertIpBlockedDone && !alertPatchDone, 'is-locked': !alertIpBlockedDone }"
-            >
-              <span class="ra-pipe-num mono">{{ alertPatchDone ? '✓' : '2' }}</span>
-              <div>
-                <div class="ra-pipe-title">步驟 2 · ADD 補丁護盾</div>
-                <div class="ra-pipe-sub mono">
-                  {{
-                    alertPatchDone
-                      ? 'DONE · SHIELD ACTIVE'
-                      : alertIpBlockedDone
-                        ? 'UNLOCKED · ADD PATCH NOW'
-                        : 'LOCKED · COMPLETE STEP 1 FIRST'
-                  }}
-                </div>
-              </div>
-            </div>
-            <div class="ra-pipe-arrow mono" :class="{ 'is-ready': alertPatchDone }">━━►</div>
-            <div class="ra-pipe-step" :class="{ 'is-done': alertPatchDone, 'is-locked': !alertPatchDone }">
-              <span class="ra-pipe-num mono">{{ alertPatchDone ? '✓' : '3' }}</span>
-              <div>
-                <div class="ra-pipe-title">問題解決・停止警報</div>
-                <div class="ra-pipe-sub mono">{{ alertPatchDone ? 'AUTO CLOSING...' : 'AUTO-CLOSE AFTER STEP 2' }}</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- STAGE 1 PANEL: BAN ATTACKER IP FIRST -->
-          <div class="ra-stage-card" :class="{ 'is-done': alertIpBlockedDone, 'is-focus': !alertIpBlockedDone }">
-            <div class="ra-vpatch-head">
-              <div class="ra-vpatch-title-group">
-                <span class="ra-stage-kicker mono">STAGE 1 / 2 · 先封鎖攻擊來源 IP（BAN IP FIRST）</span>
-                <div class="ra-vpatch-name">
-                  <strong class="mono">{{ activeIntrusionAlert.ip }}</strong>
-                  <span class="chip-dark">{{ activeIntrusionAlert.geoLabel }}</span>
-                </div>
-              </div>
-              <span class="mono" :class="alertIpBlockedDone ? 'ra-vpatch-active-pill' : 'mini-tag tag-red'">
-                {{ alertIpBlockedDone ? '✅ 步驟 1 已完成' : '⏳ 請先執行步驟 1' }}
-              </span>
-            </div>
-
-            <div v-if="!alertIpBlockedDone" class="ra-vpatch-actions">
-              <button
-                class="ra-btn-danger nowrap-btn"
-                :disabled="manualBusy"
-                @click="completeAlertStep1BanIp('60')"
-              >
-                🔒 步驟 1：{{ activeIntrusionAlert.isDrill ? '演習封鎖' : '立即封鎖' }} {{ activeIntrusionAlert.ip }}（1 小時）· Block 1H
-              </button>
-              <button
-                class="ra-btn-perm nowrap-btn"
-                :disabled="manualBusy"
-                @click="completeAlertStep1BanIp('permanent')"
-              >
-                ♾️ 步驟 1：{{ activeIntrusionAlert.isDrill ? '演習永久封鎖' : '立即永久封鎖' }} {{ activeIntrusionAlert.ip }} · Ban Forever
-              </button>
-            </div>
-            <div v-if="alertIpBlockedSummary" class="ra-vpatch-msg">
-              {{ alertIpBlockedSummary }}
-            </div>
-          </div>
-
-          <!-- STAGE 2 PANEL: ADD INTRUSION-SPECIFIC VIRTUAL PATCH SHIELD (UNLOCKS AFTER STEP 1) -->
-          <div
-            class="ra-vpatch-box"
-            :class="{
-              'is-locked': !alertIpBlockedDone,
-              'is-focus': alertIpBlockedDone && !alertPatchDone,
-              'is-active': alertPatchDone,
-              'is-unsupported': !activeIntrusionAlert.recommendedPatch.supported
-            }"
-          >
-            <div class="ra-vpatch-head">
-              <div class="ra-vpatch-title-group">
-                <span class="ra-vpatch-kicker mono">STAGE 2 / 2 · ADD 本次入侵專屬虛擬補丁護盾（完成即止警並關閉視窗）</span>
-                <div class="ra-vpatch-name">
-                  <span v-if="activeIntrusionAlert.recommendedPatch.cveId" class="ra-vpatch-cve mono">
-                    {{ activeIntrusionAlert.recommendedPatch.cveId }}
-                  </span>
-                  <span class="chip-dark mono">{{ activeIntrusionAlert.recommendedPatch.ecosystem }}</span>
-                  <strong>{{ activeIntrusionAlert.recommendedPatch.title }}</strong>
-                </div>
-              </div>
-              <div class="ra-vpatch-status">
-                <span v-if="!alertIpBlockedDone" class="mini-tag tag-amber mono">
-                  🔒 等待步驟 1 封鎖 IP
-                </span>
-                <span v-else-if="alertPatchDone" class="ra-vpatch-active-pill mono">
-                  ✅ 步驟 2 已完成
-                </span>
-                <span v-else-if="!activeIntrusionAlert.recommendedPatch.supported" class="mini-tag tag-amber mono">
-                  PORT 22 · NON-HTTP
-                </span>
-                <span v-else-if="isRecommendedPatchLiveActive" class="ra-vpatch-active-pill mono">
-                  ⚡ 正式機已在線・待確認
-                </span>
-                <span v-else class="mini-tag tag-red mono">
-                  ⚡ 待 ADD 補丁護盾
-                </span>
-              </div>
-            </div>
-
-            <div class="ra-vpatch-body">
-              <div v-if="activeIntrusionAlert.recommendedPatch.nginxSnippet" class="ra-vpatch-code mono">
-                {{ activeIntrusionAlert.recommendedPatch.nginxSnippet }}
-              </div>
-              <div class="ra-vpatch-desc">
-                <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'">
-                  {{ activeIntrusionAlert.recommendedPatch.reasonZh }}
-                </div>
-                <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="small muted">
-                  {{ activeIntrusionAlert.recommendedPatch.reasonEn }}
-                </div>
-              </div>
-            </div>
-
-            <div class="ra-vpatch-actions">
-              <template v-if="!alertIpBlockedDone">
-                <span class="ra-lock-hint">
-                  🔒 請先點擊上方 <strong>「步驟 1：封鎖 {{ activeIntrusionAlert.ip }}」</strong>，解鎖步驟 2 ADD 補丁護盾！
-                </span>
-              </template>
-              <template v-else-if="!activeIntrusionAlert.recommendedPatch.supported">
-                <button class="ra-btn-vpatch nowrap-btn" @click="completeAlertStep2AddPatch(false)">
-                  ✅ 步驟 2：已確認 SSH 埠口防護並解除警報（Solve &amp; Close）
-                </button>
-              </template>
-              <template v-else-if="!activeIntrusionAlert.isDrill">
-                <button
-                  class="ra-btn-vpatch nowrap-btn"
-                  :disabled="alertPatchBusy"
-                  @click="completeAlertStep2AddPatch(true)"
-                >
-                  {{
-                    alertPatchBusy
-                      ? '正在寫入 Nginx 虛擬補丁...'
-                      : isRecommendedPatchLiveActive
-                        ? `🛡️ 步驟 2：確認 ${activeIntrusionAlert.recommendedPatch.cveId} 補丁已同步並解決關閉警報`
-                        : `🛡️ 步驟 2：ADD 並開啟 ${activeIntrusionAlert.recommendedPatch.cveId} 虛擬補丁護盾（寫入 Nginx 並關閉警報）`
-                  }}
-                </button>
-              </template>
-              <template v-else>
-                <button
-                  class="ra-btn-vpatch nowrap-btn"
-                  @click="completeAlertStep2AddPatch(false)"
-                >
-                  🛡️ 步驟 2（演習）：模擬 ADD {{ activeIntrusionAlert.recommendedPatch.cveId }} 補丁護盾（完成並關閉警報）
-                </button>
-                <button
-                  v-if="!isRecommendedPatchLiveActive"
-                  class="btn-outline nowrap-btn"
-                  :disabled="alertPatchBusy"
-                  @click="completeAlertStep2AddPatch(true)"
-                >
-                  {{ alertPatchBusy ? '啟用中...' : '⚡ 步驟 2（同時真實寫入正式機 Nginx 並關閉）' }}
-                </button>
-              </template>
-            </div>
-
-            <div v-if="alertPatchStatusMsg" class="ra-vpatch-msg">
-              {{ alertPatchStatusMsg }}
-            </div>
-          </div>
-
-          <!-- BIG TYPOGRAPHY DEFENSE PLAYBOOK (大字如何防禦 · EN + 廣東話) -->
-          <div class="ra-defense-header">
-            <span class="ra-defense-kicker mono">
-              {{
-                alertLangMode === 'en'
-                  ? 'IMMEDIATE DEFENSE PROTOCOL · FOLLOW THESE 3 STEPS'
-                  : alertLangMode === 'yue'
-                    ? '緊急防禦大字指南 · 請即刻跟足以下 3 步防禦'
-                    : 'IMMEDIATE DEFENSE PROTOCOL · 緊急防禦大字指南（英文 + 廣東話）'
-              }}
+            </span>
+            <span v-if="!alertSirenMuted && alertSoundEnabled && !allAlertsNeutralized" class="ra-siren-live mono">
+              🔊 警報循環中 · SIREN ACTIVE
             </span>
           </div>
 
-          <div class="ra-steps-grid">
-            <div v-for="step in activeIntrusionAlert.steps" :key="step.code" class="ra-step-card">
-              <div class="ra-step-code mono">{{ step.code }}</div>
-              <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'" class="ra-step-block ra-yue">
-                <div class="ra-lang-pill ra-pill-yue">廣東話</div>
-                <div class="ra-big-title">{{ step.yueTitle }}</div>
-                <div class="ra-big-body">{{ step.yueAction }}</div>
-              </div>
-              <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="ra-step-block ra-en">
-                <div class="ra-lang-pill ra-pill-en mono">ENGLISH</div>
-                <div class="ra-big-title-en mono">{{ step.enTitle }}</div>
-                <div class="ra-big-body-en">{{ step.enAction }}</div>
-              </div>
+          <div class="ra-controls">
+            <!-- Multi-window Drill quick buttons -->
+            <button
+              v-if="activeAlertPanes.length < 6"
+              class="ghost-sm nowrap-btn"
+              title="模擬再多一個不同來源同時發動入侵（動態分割成多格）"
+              @click="appendNextDrillPane"
+            >
+              + 新增同時入侵格
+            </button>
+            <button
+              v-if="activeAlertPanes.length < 4"
+              class="ghost-sm nowrap-btn"
+              title="一次開啟 4 格 2×2 多點同時入侵演習"
+              @click="triggerMultiIntrusionDrill(4)"
+            >
+              ⊞ 4 格同時演習
+            </button>
+
+            <!-- Global Language Switcher: EN + Cantonese / Cantonese / English -->
+            <div class="seg-group" role="tablist" aria-label="防禦指示語言">
+              <button class="seg-btn" :class="{ active: alertLangMode === 'both' }" @click="alertLangMode = 'both'">
+                EN + 廣東話
+              </button>
+              <button class="seg-btn" :class="{ active: alertLangMode === 'yue' }" @click="alertLangMode = 'yue'">
+                廣東話
+              </button>
+              <button class="seg-btn" :class="{ active: alertLangMode === 'en' }" @click="alertLangMode = 'en'">
+                English
+              </button>
             </div>
+            <button
+              class="ghost-sm nowrap-btn"
+              :class="{ 'is-on': alertVoiceEnabled }"
+              @click="toggleAlertVoice"
+            >
+              {{ alertVoiceEnabled ? '🗣️ 雙語語音循環：開' : '🗣️ 語音：關' }}
+            </button>
+            <button v-if="alertSirenMuted" class="ghost-sm nowrap-btn" @click="replayIntrusionAudio">🔊 恢復警報聲</button>
+            <button v-else class="ghost-sm nowrap-btn" @click="muteActiveSiren">🔇 暫停警報聲</button>
+            <button
+              class="ghost-sm nowrap-btn ra-override-btn"
+              title="僅供緊急略過（建議逐格完成步驟 1 封鎖 IP → 步驟 2 ADD 補丁護盾再自動關閉）"
+              @click="dismissAllIntrusionAlerts"
+            >
+              Node 0 全部強制關閉
+            </button>
           </div>
-        </template>
+        </div>
+
+        <!-- Adaptive Split-Screen Grid (1 = full center, 2 = 2-col, 3-4 = 2x2 quad, 5-6 = 3x2 hex) -->
+        <div class="ra-multi-grid" :class="alertGridClass">
+          <div
+            v-for="(pane, paneIdx) in activeAlertPanes"
+            :key="pane.id"
+            class="ra-card"
+            :class="{ 'is-pane-neutralized': pane.neutralized, 'is-compact-pane': activeAlertPanes.length > 1 }"
+          >
+            <!-- Per-Window Neutralized Success Screen -->
+            <template v-if="pane.neutralized">
+              <div class="ra-neutralized-box">
+                <div class="ra-neutral-icon">🛡️</div>
+                <div class="ra-neutral-en mono">WINDOW #{{ paneIdx + 1 }} RESOLVED · IP BANNED + PATCH ACTIVE</div>
+                <div class="ra-neutral-yue">視窗 #{{ paneIdx + 1 }} 威脅已解決！</div>
+                <p class="ra-neutral-sub">
+                  {{
+                    pane.payload.isDrill
+                      ? `演習通關：${pane.payload.ip}（DRILL MODE 未改動真實防火牆）`
+                      : `已封鎖 ${pane.payload.ip} 並同步開啟 Nginx 虛擬補丁護盾`
+                  }}
+                </p>
+              </div>
+            </template>
+
+            <!-- Active Red Alert Window + Independent Step 1 Ban IP -> Step 2 Add Patch -->
+            <template v-else>
+              <div class="ra-pane-head">
+                <div class="ra-badges">
+                  <span class="ra-pane-idx mono">WIN #{{ paneIdx + 1 }}</span>
+                  <span class="ra-badge-sev mono">{{ pane.payload.severity }}</span>
+                  <span v-if="pane.payload.isDrill" class="mini-tag tag-amber mono">DRILL</span>
+                  <span class="ra-badge-cat">{{ pane.payload.category }}</span>
+                </div>
+                <button
+                  v-if="activeAlertPanes.length > 1"
+                  class="ghost-sm nowrap-btn ra-override-btn"
+                  title="單獨關閉此格視窗"
+                  @click="dismissSingleAlertPane(pane.id)"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <!-- BIG HEADLINES (English + Cantonese) -->
+              <div class="ra-hero">
+                <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="ra-title-en mono">
+                  {{ pane.payload.headlineEn }}
+                </div>
+                <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'" class="ra-title-yue">
+                  🚨 {{ pane.payload.headlineYue }}
+                </div>
+                <div class="ra-telemetry mono">
+                  <span><strong>IP:</strong> {{ pane.payload.ip }}</span>
+                  <span><strong>ORIGIN:</strong> {{ pane.payload.geoLabel }}</span>
+                  <span><strong>VECTOR:</strong> {{ pane.payload.method }} {{ pane.payload.path }}</span>
+                </div>
+              </div>
+
+              <!-- Drill Scenario Switcher (only shown in single-window drill mode) -->
+              <div v-if="pane.payload.isDrill && activeAlertPanes.length === 1" class="ra-drill-bar">
+                <span class="small muted mono">切換演習情境：</span>
+                <button
+                  v-for="sc in INTRUSION_DRILL_SCENARIOS"
+                  :key="sc.key"
+                  class="ghost-sm nowrap-btn"
+                  :class="{ 'is-on': pane.payload.scenarioKey === sc.key }"
+                  @click="triggerIntrusionDrill(sc.key)"
+                >
+                  {{ sc.label }}
+                </button>
+              </div>
+
+              <!-- MANDATORY 2-STAGE PIPELINE: STEP 1 BAN IP -> STEP 2 ADD VIRTUAL PATCH -> AUTO CLOSE -->
+              <div class="ra-pipeline">
+                <div class="ra-pipe-step" :class="{ 'is-done': pane.ipBlockedDone, 'is-current': !pane.ipBlockedDone }">
+                  <span class="ra-pipe-num mono">{{ pane.ipBlockedDone ? '✓' : '1' }}</span>
+                  <div>
+                    <div class="ra-pipe-title">步驟 1 · 先封 IP</div>
+                    <div class="ra-pipe-sub mono">{{ pane.ipBlockedDone ? 'DONE' : 'NOW' }}</div>
+                  </div>
+                </div>
+                <div class="ra-pipe-arrow mono" :class="{ 'is-ready': pane.ipBlockedDone }">━━►</div>
+                <div
+                  class="ra-pipe-step"
+                  :class="{ 'is-done': pane.patchDone, 'is-current': pane.ipBlockedDone && !pane.patchDone, 'is-locked': !pane.ipBlockedDone }"
+                >
+                  <span class="ra-pipe-num mono">{{ pane.patchDone ? '✓' : '2' }}</span>
+                  <div>
+                    <div class="ra-pipe-title">步驟 2 · ADD 補丁</div>
+                    <div class="ra-pipe-sub mono">
+                      {{ pane.patchDone ? 'DONE' : pane.ipBlockedDone ? 'UNLOCKED' : 'LOCKED' }}
+                    </div>
+                  </div>
+                </div>
+                <div class="ra-pipe-arrow mono" :class="{ 'is-ready': pane.patchDone }">━━►</div>
+                <div class="ra-pipe-step" :class="{ 'is-done': pane.patchDone, 'is-locked': !pane.patchDone }">
+                  <span class="ra-pipe-num mono">{{ pane.patchDone ? '✓' : '3' }}</span>
+                  <div>
+                    <div class="ra-pipe-title">解決・關窗</div>
+                    <div class="ra-pipe-sub mono">{{ pane.patchDone ? 'CLOSING' : 'AUTO' }}</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- STAGE 1 PANEL: BAN ATTACKER IP FIRST -->
+              <div class="ra-stage-card" :class="{ 'is-done': pane.ipBlockedDone, 'is-focus': !pane.ipBlockedDone }">
+                <div class="ra-vpatch-head">
+                  <div class="ra-vpatch-title-group">
+                    <span class="ra-stage-kicker mono">STAGE 1 / 2 · 先封鎖攻擊 IP</span>
+                    <div class="ra-vpatch-name">
+                      <strong class="mono">{{ pane.payload.ip }}</strong>
+                      <span class="chip-dark">{{ pane.payload.geoLabel }}</span>
+                    </div>
+                  </div>
+                  <span class="mono" :class="pane.ipBlockedDone ? 'ra-vpatch-active-pill' : 'mini-tag tag-red'">
+                    {{ pane.ipBlockedDone ? '✅ 已封鎖' : '⏳ 待執行' }}
+                  </span>
+                </div>
+
+                <div v-if="!pane.ipBlockedDone" class="ra-vpatch-actions">
+                  <button
+                    class="ra-btn-danger nowrap-btn"
+                    :disabled="manualBusy"
+                    @click="completeAlertStep1BanIp(pane, '60')"
+                  >
+                    🔒 步驟 1：{{ pane.payload.isDrill ? '演習封鎖' : '立即封鎖' }}（1H）
+                  </button>
+                  <button
+                    class="ra-btn-perm nowrap-btn"
+                    :disabled="manualBusy"
+                    @click="completeAlertStep1BanIp(pane, 'permanent')"
+                  >
+                    ♾️ 步驟 1：{{ pane.payload.isDrill ? '演習永久封鎖' : '永久封鎖' }}
+                  </button>
+                </div>
+                <div v-if="pane.ipBlockedSummary" class="ra-vpatch-msg">
+                  {{ pane.ipBlockedSummary }}
+                </div>
+              </div>
+
+              <!-- STAGE 2 PANEL: ADD INTRUSION-SPECIFIC VIRTUAL PATCH SHIELD -->
+              <div
+                class="ra-vpatch-box"
+                :class="{
+                  'is-locked': !pane.ipBlockedDone,
+                  'is-focus': pane.ipBlockedDone && !pane.patchDone,
+                  'is-active': pane.patchDone,
+                  'is-unsupported': !pane.payload.recommendedPatch.supported
+                }"
+              >
+                <div class="ra-vpatch-head">
+                  <div class="ra-vpatch-title-group">
+                    <span class="ra-vpatch-kicker mono">STAGE 2 / 2 · ADD 專屬虛擬補丁護盾</span>
+                    <div class="ra-vpatch-name">
+                      <span v-if="pane.payload.recommendedPatch.cveId" class="ra-vpatch-cve mono">
+                        {{ pane.payload.recommendedPatch.cveId }}
+                      </span>
+                      <span class="chip-dark mono">{{ pane.payload.recommendedPatch.ecosystem }}</span>
+                      <strong>{{ pane.payload.recommendedPatch.title }}</strong>
+                    </div>
+                  </div>
+                  <div class="ra-vpatch-status">
+                    <span v-if="!pane.ipBlockedDone" class="mini-tag tag-amber mono">🔒 等步驟 1</span>
+                    <span v-else-if="pane.patchDone" class="ra-vpatch-active-pill mono">✅ 已完成</span>
+                    <span v-else-if="!pane.payload.recommendedPatch.supported" class="mini-tag tag-amber mono">PORT 22</span>
+                    <span v-else-if="isPatchLiveActiveFor(pane.payload.recommendedPatch.ruleKey)" class="ra-vpatch-active-pill mono">⚡ 在線待確認</span>
+                    <span v-else class="mini-tag tag-red mono">⚡ 待 ADD</span>
+                  </div>
+                </div>
+
+                <div class="ra-vpatch-body">
+                  <div v-if="pane.payload.recommendedPatch.nginxSnippet" class="ra-vpatch-code mono">
+                    {{ pane.payload.recommendedPatch.nginxSnippet }}
+                  </div>
+                  <div class="ra-vpatch-desc">
+                    <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'">
+                      {{ pane.payload.recommendedPatch.reasonZh }}
+                    </div>
+                    <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="small muted">
+                      {{ pane.payload.recommendedPatch.reasonEn }}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="ra-vpatch-actions">
+                  <template v-if="!pane.ipBlockedDone">
+                    <span class="ra-lock-hint">
+                      🔒 請先完成 <strong>步驟 1 封鎖 {{ pane.payload.ip }}</strong>，解鎖步驟 2 ADD 補丁護盾！
+                    </span>
+                  </template>
+                  <template v-else-if="!pane.payload.recommendedPatch.supported">
+                    <button class="ra-btn-vpatch nowrap-btn" @click="completeAlertStep2AddPatch(pane, false)">
+                      ✅ 步驟 2：確認 SSH 防護並關閉此格（Solve）
+                    </button>
+                  </template>
+                  <template v-else-if="!pane.payload.isDrill">
+                    <button
+                      class="ra-btn-vpatch nowrap-btn"
+                      :disabled="pane.patchBusy"
+                      @click="completeAlertStep2AddPatch(pane, true)"
+                    >
+                      {{
+                        pane.patchBusy
+                          ? '寫入 Nginx 中...'
+                          : isPatchLiveActiveFor(pane.payload.recommendedPatch.ruleKey)
+                            ? `🛡️ 步驟 2：確認 ${pane.payload.recommendedPatch.cveId} 已同步並解決此格`
+                            : `🛡️ 步驟 2：ADD ${pane.payload.recommendedPatch.cveId} 補丁護盾（寫入 Nginx 並解決）`
+                      }}
+                    </button>
+                  </template>
+                  <template v-else>
+                    <button
+                      class="ra-btn-vpatch nowrap-btn"
+                      @click="completeAlertStep2AddPatch(pane, false)"
+                    >
+                      🛡️ 步驟 2（演習）：模擬 ADD {{ pane.payload.recommendedPatch.cveId }} 並關閉此格
+                    </button>
+                    <button
+                      v-if="!isPatchLiveActiveFor(pane.payload.recommendedPatch.ruleKey)"
+                      class="btn-outline nowrap-btn"
+                      :disabled="pane.patchBusy"
+                      @click="completeAlertStep2AddPatch(pane, true)"
+                    >
+                      {{ pane.patchBusy ? '啟用中...' : '⚡ 真實寫入 Nginx' }}
+                    </button>
+                  </template>
+                </div>
+
+                <div v-if="pane.patchStatusMsg" class="ra-vpatch-msg">
+                  {{ pane.patchStatusMsg }}
+                </div>
+              </div>
+
+              <!-- BIG TYPOGRAPHY DEFENSE PLAYBOOK (大字如何防禦 · EN + 廣東話) -->
+              <div class="ra-defense-header">
+                <span class="ra-defense-kicker mono">
+                  {{
+                    alertLangMode === 'en'
+                      ? 'IMMEDIATE DEFENSE PROTOCOL · 3 STEPS'
+                      : alertLangMode === 'yue'
+                        ? '緊急防禦大字指南 · 跟足以下 3 步'
+                        : 'IMMEDIATE DEFENSE PROTOCOL · 緊急防禦大字指南（EN + 廣東話）'
+                  }}
+                </span>
+              </div>
+
+              <div class="ra-steps-grid">
+                <div v-for="step in pane.payload.steps" :key="step.code" class="ra-step-card">
+                  <div class="ra-step-code mono">{{ step.code }}</div>
+                  <div v-if="alertLangMode === 'both' || alertLangMode === 'yue'" class="ra-step-block ra-yue">
+                    <div class="ra-lang-pill ra-pill-yue">廣東話</div>
+                    <div class="ra-big-title">{{ step.yueTitle }}</div>
+                    <div class="ra-big-body">{{ step.yueAction }}</div>
+                  </div>
+                  <div v-if="alertLangMode === 'both' || alertLangMode === 'en'" class="ra-step-block ra-en">
+                    <div class="ra-lang-pill ra-pill-en mono">ENGLISH</div>
+                    <div class="ra-big-title-en mono">{{ step.enTitle }}</div>
+                    <div class="ra-big-body-en">{{ step.enAction }}</div>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -5301,14 +5470,123 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   position: fixed;
   inset: 0;
   z-index: 120;
-  background: rgba(16, 3, 7, 0.86);
+  background: rgba(16, 3, 7, 0.88);
   backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 46px 20px;
+  padding: 40px 16px;
   overflow-y: auto;
   animation: raFadeIn 0.22s ease-out;
+}
+.red-alert-overlay.is-multi {
+  align-items: flex-start;
+  padding: 38px 14px;
+}
+.ra-multi-shell {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  max-width: 1760px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ra-global-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(24, 6, 12, 0.94);
+  border: 1.5px solid rgba(255, 42, 85, 0.65);
+  box-shadow: 0 0 28px rgba(255, 28, 66, 0.28);
+}
+.red-alert-overlay.is-neutralized .ra-global-bar {
+  background: rgba(5, 26, 22, 0.94);
+  border-color: rgba(0, 255, 213, 0.72);
+}
+.ra-multi-grid {
+  display: grid;
+  gap: 14px;
+  width: 100%;
+}
+.ra-multi-grid.ra-grid-1 {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1180px;
+  margin: 0 auto;
+}
+.ra-multi-grid.ra-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ra-multi-grid.ra-grid-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ra-multi-grid.ra-grid-6 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ra-pane-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ra-pane-idx {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(255, 42, 85, 0.28);
+  border: 1px solid rgba(255, 86, 118, 0.78);
+  color: #fff;
+  font-size: 0.76rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+.ra-card.is-pane-neutralized {
+  background: linear-gradient(160deg, rgba(5, 28, 24, 0.97) 0%, rgba(7, 16, 15, 0.97) 100%);
+  border-color: rgba(0, 255, 213, 0.85);
+  box-shadow: 0 0 42px rgba(0, 255, 213, 0.3);
+}
+.ra-card.is-compact-pane {
+  padding: 14px 16px;
+  max-height: calc(50vh - 54px);
+  min-height: 360px;
+  overflow-y: auto;
+}
+.ra-multi-grid.ra-grid-2 .ra-card.is-compact-pane {
+  max-height: calc(100vh - 138px);
+}
+.ra-card.is-compact-pane .ra-title-en {
+  font-size: 1.04rem;
+}
+.ra-card.is-compact-pane .ra-title-yue {
+  font-size: 1.24rem;
+}
+.ra-card.is-compact-pane .ra-steps-grid {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+.ra-card.is-compact-pane .ra-big-title {
+  font-size: 1.04rem;
+}
+.ra-card.is-compact-pane .ra-big-body {
+  font-size: 0.9rem;
+}
+.ra-card.is-compact-pane .ra-pipe-step {
+  min-width: 110px;
+  padding: 6px 8px;
+}
+@media (max-width: 1160px) {
+  .ra-multi-grid.ra-grid-2,
+  .ra-multi-grid.ra-grid-4,
+  .ra-multi-grid.ra-grid-6 {
+    grid-template-columns: 1fr;
+  }
+  .ra-card.is-compact-pane {
+    max-height: none;
+  }
 }
 .red-alert-overlay.is-neutralized {
   background: rgba(3, 18, 15, 0.88);
