@@ -189,8 +189,10 @@ const approveMinutes = ref<number>(60)
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
-// 5-Minute Cantonese Voice Status Briefing (Toggleable ON/OFF)
+// 5-Minute Cantonese Voice Status Briefing (Toggleable ON/OFF & Persisted across refreshes)
 const VOICE_BRIEF_STORAGE_KEY = 'lightshield_yue_5m_brief'
+const VOICE_BRIEF_NEXT_AT_KEY = 'lightshield_yue_5m_next_at'
+const VOICE_BRIEF_LAST_KEY = 'lightshield_yue_5m_last'
 const VOICE_BRIEF_INTERVAL_MS = 5 * 60 * 1000
 const voiceBriefEnabled = ref(false)
 const voiceBriefSpeaking = ref(false)
@@ -198,7 +200,7 @@ const voiceBriefLastText = ref('')
 const voiceBriefLastAt = ref('')
 const voiceBriefNextAtMs = ref<number | null>(null)
 const voiceBriefBannerVisible = ref(false)
-let voiceBriefTimer: ReturnType<typeof setInterval> | null = null
+let voiceBriefTimer: ReturnType<typeof setTimeout> | null = null
 
 const voiceBriefCountdown = computed(() => {
   if (!voiceBriefEnabled.value || !voiceBriefNextAtMs.value) return ''
@@ -208,11 +210,64 @@ const voiceBriefCountdown = computed(() => {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 })
 
-async function speakLatestCantoneseBriefing(opts: { refreshFirst?: boolean } = {}) {
+function persistVoiceBriefNextAt(nextAtMs: number | null) {
+  try {
+    if (nextAtMs && Number.isFinite(nextAtMs)) {
+      window.localStorage.setItem(VOICE_BRIEF_NEXT_AT_KEY, String(Math.round(nextAtMs)))
+    } else {
+      window.localStorage.removeItem(VOICE_BRIEF_NEXT_AT_KEY)
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function scheduleVoiceBriefTimer(targetMs?: number) {
+  if (voiceBriefTimer) {
+    clearTimeout(voiceBriefTimer)
+    voiceBriefTimer = null
+  }
+  if (!voiceBriefEnabled.value) {
+    voiceBriefNextAtMs.value = null
+    persistVoiceBriefNextAt(null)
+    return
+  }
+  const now = Date.now()
+  const nextAt =
+    typeof targetMs === 'number' && Number.isFinite(targetMs) && targetMs > now
+      ? Math.round(targetMs)
+      : now + VOICE_BRIEF_INTERVAL_MS
+  voiceBriefNextAtMs.value = nextAt
+  persistVoiceBriefNextAt(nextAt)
+
+  const delayMs = Math.max(400, nextAt - now)
+  voiceBriefTimer = setTimeout(() => {
+    voiceBriefTimer = null
+    if (!voiceBriefEnabled.value) return
+    // Multi-tab guard: if another open tab already broadcast & pushed nextAt forward, just re-align
+    try {
+      const storedNext = Number(window.localStorage.getItem(VOICE_BRIEF_NEXT_AT_KEY) || 0)
+      if (storedNext > Date.now() + 2000) {
+        scheduleVoiceBriefTimer(storedNext)
+        return
+      }
+    } catch {
+      // ignore
+    }
+    const followingAt = Date.now() + VOICE_BRIEF_INTERVAL_MS
+    scheduleVoiceBriefTimer(followingAt)
+    void speakLatestCantoneseBriefing({ refreshFirst: true, advanceTimer: false })
+  }, delayMs)
+}
+
+async function speakLatestCantoneseBriefing(
+  opts: { refreshFirst?: boolean; advanceTimer?: boolean } = {}
+) {
+  const shouldAdvance = opts.advanceTimer !== false
   // Never interrupt an active Red Alert siren/voice modal
   if (activeAlertPanes.value.length > 0) {
-    if (voiceBriefEnabled.value) {
-      voiceBriefNextAtMs.value = Date.now() + VOICE_BRIEF_INTERVAL_MS
+    if (voiceBriefEnabled.value && shouldAdvance) {
+      scheduleVoiceBriefTimer(Date.now() + VOICE_BRIEF_INTERVAL_MS)
     }
     return
   }
@@ -232,32 +287,42 @@ async function speakLatestCantoneseBriefing(opts: { refreshFirst?: boolean } = {
     totalThreats24h: monitorData.value.totalThreats ?? 0,
     windowMinutes: 5
   })
+  const spokenAt = new Date().toLocaleTimeString('zh-HK', { hour12: false })
   voiceBriefLastText.value = briefing.text
-  voiceBriefLastAt.value = new Date().toLocaleTimeString('zh-HK', { hour12: false })
+  voiceBriefLastAt.value = spokenAt
   voiceBriefBannerVisible.value = true
   voiceBriefSpeaking.value = true
-  if (voiceBriefEnabled.value) {
-    voiceBriefNextAtMs.value = Date.now() + VOICE_BRIEF_INTERVAL_MS
+  try {
+    window.localStorage.setItem(VOICE_BRIEF_LAST_KEY, JSON.stringify({ text: briefing.text, at: spokenAt }))
+  } catch {
+    // ignore
+  }
+  if (voiceBriefEnabled.value && shouldAdvance) {
+    scheduleVoiceBriefTimer(Date.now() + VOICE_BRIEF_INTERVAL_MS)
   }
   speakCantoneseBriefing(briefing.text, () => {
     voiceBriefSpeaking.value = false
   })
 }
 
-function scheduleVoiceBriefTimer() {
-  if (voiceBriefTimer) {
-    clearInterval(voiceBriefTimer)
-    voiceBriefTimer = null
+function handleVoiceBriefStorageSync(e: StorageEvent) {
+  if (e.key === VOICE_BRIEF_STORAGE_KEY) {
+    const enabled = e.newValue === '1'
+    voiceBriefEnabled.value = enabled
+    if (enabled) {
+      const savedNext = Number(window.localStorage.getItem(VOICE_BRIEF_NEXT_AT_KEY) || 0)
+      scheduleVoiceBriefTimer(savedNext > Date.now() ? savedNext : undefined)
+    } else {
+      scheduleVoiceBriefTimer()
+      voiceBriefSpeaking.value = false
+      stopCantoneseBriefing()
+    }
+  } else if (e.key === VOICE_BRIEF_NEXT_AT_KEY && voiceBriefEnabled.value) {
+    const nextAt = Number(e.newValue || 0)
+    if (nextAt > Date.now()) {
+      scheduleVoiceBriefTimer(nextAt)
+    }
   }
-  if (!voiceBriefEnabled.value) {
-    voiceBriefNextAtMs.value = null
-    return
-  }
-  voiceBriefNextAtMs.value = Date.now() + VOICE_BRIEF_INTERVAL_MS
-  voiceBriefTimer = setInterval(() => {
-    if (!voiceBriefEnabled.value) return
-    void speakLatestCantoneseBriefing({ refreshFirst: true })
-  }, VOICE_BRIEF_INTERVAL_MS)
 }
 
 function toggleVoiceBriefing() {
@@ -268,15 +333,11 @@ function toggleVoiceBriefing() {
     // ignore storage restrictions
   }
   if (voiceBriefEnabled.value) {
-    scheduleVoiceBriefTimer()
-    // Speak immediately on user click (also unlocks browser SpeechSynthesis audio policy)
-    void speakLatestCantoneseBriefing({ refreshFirst: false })
+    // Start a fresh 5m cycle & speak immediately on click (unlocks browser SpeechSynthesis)
+    scheduleVoiceBriefTimer(Date.now() + VOICE_BRIEF_INTERVAL_MS)
+    void speakLatestCantoneseBriefing({ refreshFirst: false, advanceTimer: false })
   } else {
-    if (voiceBriefTimer) {
-      clearInterval(voiceBriefTimer)
-      voiceBriefTimer = null
-    }
-    voiceBriefNextAtMs.value = null
+    scheduleVoiceBriefTimer()
     voiceBriefSpeaking.value = false
     stopCantoneseBriefing()
   }
@@ -284,9 +345,9 @@ function toggleVoiceBriefing() {
 
 function triggerInstantCantoneseBriefing() {
   if (voiceBriefEnabled.value) {
-    scheduleVoiceBriefTimer()
+    scheduleVoiceBriefTimer(Date.now() + VOICE_BRIEF_INTERVAL_MS)
   }
-  void speakLatestCantoneseBriefing({ refreshFirst: true })
+  void speakLatestCantoneseBriefing({ refreshFirst: true, advanceTimer: false })
 }
 
 const manualBlockForm = reactive({
@@ -2215,10 +2276,30 @@ onMounted(async () => {
     nowMs.value = Date.now()
   }, 1000)
   syncPolling()
+  window.addEventListener('storage', handleVoiceBriefStorageSync)
   try {
+    const savedLastRaw = window.localStorage.getItem(VOICE_BRIEF_LAST_KEY)
+    if (savedLastRaw) {
+      const parsed = JSON.parse(savedLastRaw)
+      if (parsed?.text) voiceBriefLastText.value = String(parsed.text)
+      if (parsed?.at) voiceBriefLastAt.value = String(parsed.at)
+    }
     if (window.localStorage.getItem(VOICE_BRIEF_STORAGE_KEY) === '1') {
       voiceBriefEnabled.value = true
-      scheduleVoiceBriefTimer()
+      const now = Date.now()
+      const savedNext = Number(window.localStorage.getItem(VOICE_BRIEF_NEXT_AT_KEY) || 0)
+      if (savedNext > now) {
+        // Resume the exact remaining countdown persisted in browser localStorage (no reset on refresh!)
+        scheduleVoiceBriefTimer(savedNext)
+      } else if (savedNext > 0 && savedNext <= now) {
+        // Overdue while refreshing/away: keep 5-minute rhythm aligned and speak catch-up briefing
+        const missedSteps = Math.floor((now - savedNext) / VOICE_BRIEF_INTERVAL_MS) + 1
+        const alignedNext = savedNext + missedSteps * VOICE_BRIEF_INTERVAL_MS
+        scheduleVoiceBriefTimer(alignedNext)
+        void speakLatestCantoneseBriefing({ refreshFirst: false, advanceTimer: false })
+      } else {
+        scheduleVoiceBriefTimer(now + VOICE_BRIEF_INTERVAL_MS)
+      }
     }
   } catch {
     // ignore
@@ -2227,9 +2308,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener('storage', handleVoiceBriefStorageSync)
   dismissAllIntrusionAlerts()
   stopCantoneseBriefing()
-  if (voiceBriefTimer) clearInterval(voiceBriefTimer)
+  if (voiceBriefTimer) clearTimeout(voiceBriefTimer)
   if (clockTimer) clearInterval(clockTimer)
   if (pollTimer) clearInterval(pollTimer)
   destroyCyberFxEngine()
