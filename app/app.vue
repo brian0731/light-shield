@@ -641,6 +641,36 @@ async function testEdgeWafLive(provider: 'all' | 'edgeone' | 'cloudflare' = 'all
   edgeLiveTestResult.value = null
   errorMessage.value = ''
   try {
+    // Auto-save unsaved form inputs first so clicking "Test Connection" directly always tests what's on screen!
+    await $fetch('/api/edge/config', {
+      method: 'POST',
+      body: {
+        autoSyncOnBlock: edgeForm.autoSyncOnBlock,
+        edgeone: {
+          enabled: edgeForm.edgeoneEnabled,
+          syncMode: edgeForm.edgeoneSyncMode,
+          endpoint: edgeForm.edgeoneEndpoint,
+          zoneId: edgeForm.edgeoneZoneId.trim(),
+          entity: edgeForm.edgeoneEntity,
+          host: edgeForm.edgeoneHost.trim(),
+          ruleName: edgeForm.edgeoneRuleName.trim() || 'LightShield_AutoBlock',
+          groupId: edgeForm.edgeoneGroupId.trim(),
+          groupName: edgeForm.edgeoneGroupName.trim() || 'light-shield-blocklist',
+          secretId: edgeForm.edgeoneSecretId.trim(),
+          secretKey: edgeForm.edgeoneSecretKey.trim()
+        },
+        cloudflare: {
+          enabled: edgeForm.cfEnabled,
+          zoneId: edgeForm.cfZoneId.trim(),
+          apiToken: edgeForm.cfApiToken.trim()
+        }
+      }
+    })
+    edgeForm.edgeoneSecretId = ''
+    edgeForm.edgeoneSecretKey = ''
+    edgeForm.cfApiToken = ''
+    await refreshEdgeWaf()
+
     edgeLiveTestResult.value = await $fetch('/api/edge/test', {
       method: 'POST',
       body: { mode: 'live', provider }

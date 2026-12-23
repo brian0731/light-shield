@@ -161,10 +161,15 @@ export default defineEventHandler(async (event) => {
     if (eff.edgeone.configured) {
       results.push(await testEdgeOneConnection(eff.edgeone))
     } else if (provider === 'edgeone') {
+      const missing: string[] = []
+      if (!eff.edgeone.zoneId) missing.push('Zone ID')
+      if (!eff.edgeone.secretId) missing.push('SecretId')
+      if (!eff.edgeone.secretKey) missing.push('SecretKey')
+      if (eff.edgeone.syncMode === 'ip-group' && !eff.edgeone.groupId) missing.push('Group ID')
       results.push({
         ok: false,
         provider: 'edgeone',
-        error: '尚未填寫完整的 EdgeOne SecretId / SecretKey / ZoneId / GroupId。'
+        error: `尚未填寫完整的 EdgeOne 設定（缺少：${missing.join('、') || '必要欄位'}；免費／基礎版無需 Group ID）。`
       })
     }
   }
