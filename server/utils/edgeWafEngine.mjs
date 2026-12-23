@@ -266,8 +266,13 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
     const existingRules = Array.isArray(descRes.data?.SecurityPolicy?.CustomRules?.Rules)
       ? descRes.data.SecurityPolicy.CustomRules.Rules
       : []
-    const ruleName = String(eoCfg.ruleName || 'LightShield_AutoBlock').trim()
-    const idx = existingRules.findIndex((r) => String(r?.Name || '') === ruleName)
+    const ruleName = String(eoCfg.ruleName || 'LightShieldAutoBlock').trim()
+    const safeRuleNameMatch = ruleName.replace(/[^a-zA-Z0-9-]/g, '') || 'LightShieldAutoBlock'
+    const isOurRule = (r) => {
+      const n = String(r?.Name || '')
+      return n === ruleName || n === safeRuleNameMatch || n === 'LightShield_AutoBlock' || n === 'LightShieldAutoBlock'
+    }
+    const idx = existingRules.findIndex(isOurRule)
     const currentIps = idx >= 0 ? extractIpsFromEdgeOneCondition(existingRules[idx]?.Condition) : []
 
     let nextIps
@@ -280,14 +285,40 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
 
     // Preserve all user-editable existing rules (skip output-only ManagedAccessRule & strip null fields)
     const preservedRules = existingRules
-      .filter((r) => String(r?.Name || '') !== ruleName && String(r?.RuleType || '') !== 'ManagedAccessRule')
+      .filter((r) => !isOurRule(r) && String(r?.RuleType || '') !== 'ManagedAccessRule')
       .map(sanitizeExistingCustomRule)
 
     const prevRule = idx >= 0 ? existingRules[idx] : {}
+    // Tencent Cloud EdgeOne CustomRule Name is safest with alphanumeric/hyphen only
+    const safeRuleName = ruleName.replace(/[^a-zA-Z0-9-]/g, '') || 'LightShieldAutoBlock'
     const attempts = []
 
     if (nextIps.length > 0) {
-      // Attempt 1: Official TEO PreciseMatchRule (`${http.request.ip} in [...]`, works on Free/Personal/Basic)
+      // Attempt 1: Official Tencent Terraform CI verified BasicAccessRule (`${http.request.ip} in [...]`, works on Free/Basic)
+      attempts.push({
+        label: 'BasicAccessRule',
+        body: {
+          ...entityBody,
+          SecurityConfig: {},
+          SecurityPolicy: {
+            CustomRules: {
+              Rules: [
+                {
+                  ...(prevRule?.Id && prevRule?.RuleType === 'BasicAccessRule' ? { Id: String(prevRule.Id) } : {}),
+                  Name: safeRuleName,
+                  Condition: buildEdgeOneIpCondition(nextIps),
+                  Action: { Name: 'Deny' },
+                  Enabled: 'on',
+                  RuleType: 'BasicAccessRule'
+                },
+                ...preservedRules
+              ]
+            }
+          }
+        }
+      })
+
+      // Attempt 2: Official TEO PreciseMatchRule with Priority 50
       attempts.push({
         label: 'PreciseMatchRule',
         body: {
@@ -298,7 +329,7 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
               Rules: [
                 {
                   ...(prevRule?.Id && prevRule?.RuleType === 'PreciseMatchRule' ? { Id: String(prevRule.Id) } : {}),
-                  Name: ruleName,
+                  Name: safeRuleName,
                   Condition: buildEdgeOneIpCondition(nextIps),
                   Action: { Name: 'Deny' },
                   Enabled: 'on',
@@ -312,9 +343,9 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
         }
       })
 
-      // Attempt 2: Official TEO BasicAccessRule (without Priority, per SDK spec)
+      // Attempt 3: BasicAccessRule with explicit DenyActionParameters (some TEO API builds require sub-object)
       attempts.push({
-        label: 'BasicAccessRule',
+        label: 'BasicAccessRule+DenyParams',
         body: {
           ...entityBody,
           SecurityConfig: {},
@@ -323,9 +354,16 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
               Rules: [
                 {
                   ...(prevRule?.Id && prevRule?.RuleType === 'BasicAccessRule' ? { Id: String(prevRule.Id) } : {}),
-                  Name: ruleName,
+                  Name: safeRuleName,
                   Condition: buildEdgeOneIpCondition(nextIps),
-                  Action: { Name: 'Deny' },
+                  Action: {
+                    Name: 'Deny',
+                    DenyActionParameters: {
+                      BlockIp: 'off',
+                      ReturnCustomPage: 'off',
+                      Stall: 'off'
+                    }
+                  },
                   Enabled: 'on',
                   RuleType: 'BasicAccessRule'
                 },
@@ -336,23 +374,23 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
         }
       })
 
-      // Attempt 3: Legacy/Universal IpTableConfig inside SecurityConfig (comma-separated IPs)
+      // Attempt 4: Minimal single-IP / quoted double-quote condition check (in case TEO rejects single quotes or >N IPs)
       attempts.push({
-        label: 'IpTableConfig',
+        label: 'BasicAccessRule+DoubleQuotes',
         body: {
           ...entityBody,
-          SecurityConfig: {
-            IpTableConfig: {
-              Switch: 'on',
-              IpTableRules: [
+          SecurityConfig: {},
+          SecurityPolicy: {
+            CustomRules: {
+              Rules: [
                 {
-                  Action: 'drop',
-                  MatchFrom: 'ip',
-                  Operator: 'match',
-                  Status: 'on',
-                  RuleName: ruleName,
-                  MatchContent: nextIps.join(',')
-                }
+                  Name: safeRuleName,
+                  Condition: `\${http.request.ip} in [${nextIps.map((ip) => `"${ip}"`).join(', ')}]`,
+                  Action: { Name: 'Deny' },
+                  Enabled: 'on',
+                  RuleType: 'BasicAccessRule'
+                },
+                ...preservedRules
               ]
             }
           }
@@ -374,7 +412,7 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
       })
     }
 
-    let lastErr = null
+    const attemptErrors = []
     for (const att of attempts) {
       const modRes = await callEdgeOneApi(eoCfg, 'ModifySecurityPolicy', att.body, fetcher)
       if (modRes.ok) {
@@ -387,21 +425,25 @@ export async function edgeOneModifyIp(eoCfg, mode, ips, fetcher = globalThis.fet
           totalEdgeIps: nextIps.length,
           messageZh:
             mode === 'append'
-              ? `EdgeOne 規則「${ruleName}」（${att.label}）已新增邊緣封鎖 ${cleanIps.length} 個 IP（累計 ${nextIps.length} IP，免升級方案）`
-              : `EdgeOne 規則「${ruleName}」（${att.label}）已移除解封 ${cleanIps.join(', ')}（剩餘 ${nextIps.length} IP）`
+              ? `EdgeOne 規則「${safeRuleName}」（${att.label}）已新增邊緣封鎖 ${cleanIps.length} 個 IP（累計 ${nextIps.length} IP，免升級方案）`
+              : `EdgeOne 規則「${safeRuleName}」（${att.label}）已移除解封 ${cleanIps.join(', ')}（剩餘 ${nextIps.length} IP）`
         }
       }
-      lastErr = {
-        ...modRes,
-        error: `${modRes.error} [${att.label}, ips=${nextIps.length}, entity=${entityBody.Entity}]`
-      }
-      // Only fall through to next schema attempt on parameter validation errors
+      const reqId = modRes.raw?.Response?.RequestId || ''
+      attemptErrors.push(`${att.label}=>${modRes.error}${reqId ? ` (ReqId:${reqId})` : ''}`)
       if (!String(modRes.code || '').includes('InvalidParameter')) {
-        return lastErr
+        return {
+          ...modRes,
+          error: `${modRes.error} [${att.label}, ips=${nextIps.join(',')}, entity=${entityBody.Entity}, existing=${preservedRules.length}]`
+        }
       }
     }
 
-    return lastErr || { ok: false, provider: 'edgeone', error: 'EdgeOne 更新規則失敗' }
+    return {
+      ok: false,
+      provider: 'edgeone',
+      error: `EdgeOne 全部格式驗證失敗 [entity=${entityBody.Entity}, ips=${nextIps.join(',')}, existing=${preservedRules.length}] :: ${attemptErrors.join(' | ')}`
+    }
   }
 
   // Enterprise / Pro Plan Mode: Security IP Group

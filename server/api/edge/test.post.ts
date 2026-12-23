@@ -66,7 +66,7 @@ export default defineEventHandler(async (event) => {
             edgeBlockedSet.forEach((v) => {
               if (!v.startsWith('cf:')) edgeBlockedSet.delete(v)
             })
-            const managed = simCustomRules.find((r: any) => r.Name === 'LightShield_AutoBlock')
+            const managed = simCustomRules.find((r: any) => r.Name === 'LightShieldAutoBlock' || r.Name === 'LightShield_AutoBlock')
             const m = String(managed?.Condition || '').match(/in\s*\[([^\]]*)\]/i)
             if (m) {
               for (const ip of m[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)) {
