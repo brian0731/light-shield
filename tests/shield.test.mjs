@@ -1083,8 +1083,8 @@ test('Phase 5 Edge WAF Sync signs Tencent Cloud EdgeOne TC3-HMAC-SHA256, syncs b
         eoSet.clear()
         const managed = eoRules.find((r) => r.Name === 'LightShield_AutoBlock')
         if (managed) {
-          assert.equal(managed.RuleType, 'BasicAccessRule')
-          assert.equal(managed.Priority, undefined)
+          assert.equal(managed.RuleType, 'PreciseMatchRule')
+          assert.equal(managed.Priority, 50)
           const m = String(managed.Condition || '').match(/in\s*\[([^\]]*)\]/i)
           if (m) {
             for (const ip of m[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)) {
