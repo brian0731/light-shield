@@ -91,9 +91,42 @@ function isPatchLiveActiveFor(ruleKey?: string) {
 }
 let gmapInstance: any = null
 let gmapProjectionOverlay: any = null
+let gmapResizeObserver: ResizeObserver | null = null
 let gmapOverlays: any[] = []
 let gmapHotspotCircles: Array<{ circle: any; baseRadius: number }> = []
 let gmapLoadPromise: Promise<any> | null = null
+const SINGLE_WORLD_BOUNDS = { north: 82, south: -68, west: -179.9, east: 179.9 }
+
+function computeSingleWorldMinZoom(el: HTMLElement | null): number {
+  if (!el) return 2
+  const rect = el.getBoundingClientRect()
+  const w = Math.max(256, rect.width || 760)
+  const h = Math.max(160, rect.height || 520)
+  // 1 full world width in Web Mercator at zoom z is 256 * 2^z px;
+  // vertical span between +82° and -68° is ~159.5 * 2^z px.
+  const zW = Math.log2(w / 255.2)
+  const zH = Math.log2(h / 159.0)
+  return Math.min(5, Math.max(1.5, Math.ceil(Math.max(zW, zH) * 50) / 50 + 0.02))
+}
+
+function applySingleWorldMinZoom(resetCenter = false) {
+  if (!gmapInstance || !googleMapEl.value) return
+  const minZ = computeSingleWorldMinZoom(googleMapEl.value)
+  gmapInstance.setOptions({
+    minZoom: minZ,
+    restriction: {
+      latLngBounds: SINGLE_WORLD_BOUNDS,
+      strictBounds: true
+    }
+  })
+  const curZ = Number(gmapInstance.getZoom?.() ?? minZ)
+  if (resetCenter) {
+    gmapInstance.setZoom(minZ)
+    gmapInstance.setCenter({ lat: 20, lng: 10 })
+  } else if (curZ < minZ) {
+    gmapInstance.setZoom(minZ)
+  }
+}
 let fxEngine: ThreatMapFxEngine | null = null
 let fxResizeObserver: ResizeObserver | null = null
 let liveFeedHydrated = false
@@ -1599,11 +1632,13 @@ async function initGoogleMapIfNeeded() {
     const gmaps = await loadGoogleMapsSdk(apiKey)
     if (!googleMapEl.value) return
     if (!gmapInstance || gmapInstance.getDiv?.() !== googleMapEl.value) {
+      const singleWorldMinZoom = computeSingleWorldMinZoom(googleMapEl.value)
       gmapInstance = new gmaps.Map(googleMapEl.value, {
-        center: { lat: 24, lng: 60 },
-        zoom: 2,
-        minZoom: 2,
+        center: { lat: 20, lng: 10 },
+        zoom: singleWorldMinZoom,
+        minZoom: singleWorldMinZoom,
         maxZoom: 14,
+        isFractionalZoomEnabled: true,
         backgroundColor: '#070a10',
         styles: GOOGLE_MAP_DARK_STYLE,
         disableDefaultUI: true,
@@ -1613,13 +1648,37 @@ async function initGoogleMapIfNeeded() {
         mapTypeControl: false,
         gestureHandling: 'greedy',
         restriction: {
-          latLngBounds: { north: 83, south: -75, west: -180, east: 180 },
-          strictBounds: false
+          latLngBounds: SINGLE_WORLD_BOUNDS,
+          strictBounds: true
+        }
+      })
+      let clampingCenter = false
+      gmapInstance.addListener('center_changed', () => {
+        if (clampingCenter || !gmapInstance || !googleMapEl.value) return
+        const c = gmapInstance.getCenter?.()
+        const z = Number(gmapInstance.getZoom?.())
+        if (!c || !Number.isFinite(z)) return
+        const w = googleMapEl.value.getBoundingClientRect().width || 760
+        const halfSpanDeg = ((w / 2) / (256 * Math.pow(2, z))) * 360
+        const maxLng = Math.max(0, 179.8 - halfSpanDeg)
+        const lng = c.lng()
+        if (lng > maxLng || lng < -maxLng) {
+          clampingCenter = true
+          gmapInstance.setCenter({ lat: c.lat(), lng: Math.max(-maxLng, Math.min(maxLng, lng)) })
+          clampingCenter = false
         }
       })
       gmapInstance.addListener('zoom_changed', () => {
         updateCircleSizesForZoom()
       })
+      if (gmapResizeObserver) {
+        gmapResizeObserver.disconnect()
+        gmapResizeObserver = null
+      }
+      gmapResizeObserver = new ResizeObserver(() => {
+        applySingleWorldMinZoom(false)
+      })
+      gmapResizeObserver.observe(googleMapEl.value)
       // Lightweight invisible OverlayView for pixel-perfect Geo -> Canvas projection at 60fps
       if (gmapProjectionOverlay) {
         try {
@@ -1663,9 +1722,7 @@ function projectMercatorGoogleMap(lat: number, lon: number): { x: number; y: num
   const scale = Math.pow(2, zoom)
   const cw = toWorld(center.lat(), center.lng())
   const pw = toWorld(lat, lon)
-  let dx = pw.x - cw.x
-  if (dx > 128) dx -= 256
-  if (dx < -128) dx += 256
+  const dx = pw.x - cw.x
   return {
     x: rect.width * 0.5 + dx * scale,
     y: rect.height * 0.5 + (pw.y - cw.y) * scale
@@ -2105,6 +2162,7 @@ function toggleMapExpanded() {
     const gmaps = (window as any)?.google?.maps
     if (gmapInstance && gmaps?.event) {
       gmaps.event.trigger(gmapInstance, 'resize')
+      applySingleWorldMinZoom(false)
     }
     fxEngine?.resize()
   })
@@ -2113,8 +2171,7 @@ function toggleMapExpanded() {
 function resetGoogleMapView() {
   hoveredMapPoint.value = null
   if (gmapInstance) {
-    gmapInstance.setCenter({ lat: 24, lng: 60 })
-    gmapInstance.setZoom(2)
+    applySingleWorldMinZoom(true)
   }
 }
 
@@ -2171,6 +2228,10 @@ watch(
       initGoogleMapIfNeeded()
     } else {
       clearGoogleMapOverlays()
+      if (gmapResizeObserver) {
+        gmapResizeObserver.disconnect()
+        gmapResizeObserver = null
+      }
       if (gmapProjectionOverlay) {
         try {
           gmapProjectionOverlay.setMap(null)
@@ -2316,6 +2377,10 @@ onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
   destroyCyberFxEngine()
   clearGoogleMapOverlays()
+  if (gmapResizeObserver) {
+    gmapResizeObserver.disconnect()
+    gmapResizeObserver = null
+  }
   if (gmapProjectionOverlay) {
     try {
       gmapProjectionOverlay.setMap(null)
