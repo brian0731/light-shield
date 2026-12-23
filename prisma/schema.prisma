@@ -182,3 +182,19 @@ model VirtualPatchRule {
   @@index([status])
   @@index([cveId])
 }
+
+/// Phase 4: Host Software Stack Fingerprint for precise CVE version risk matching
+model HostAssetProfile {
+  id              Int      @id @default(autoincrement())
+  hostKey         String   @unique @default("primary-host") @db.VarChar(64)
+  hostname        String   @default("") @db.VarChar(128)
+  osRelease       String   @default("") @db.VarChar(160)
+  nodeVersion     String   @default("") @db.VarChar(32)
+  phpVersion      String   @default("") @db.VarChar(32)
+  phpVersionsJson String   @default("[]") @db.Text
+  mysqlVersion    String   @default("") @db.VarChar(32)
+  nginxVersion    String   @default("") @db.VarChar(32)
+  source          String   @default("manual") @db.VarChar(64)
+  collectedAt     DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}

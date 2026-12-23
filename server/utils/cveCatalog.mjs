@@ -411,13 +411,39 @@ export async function fetchLatestNvdCves({
             metric?.baseSeverity || (score && score >= 9 ? 'CRITICAL' : score && score >= 7 ? 'HIGH' : 'MEDIUM')
           ).toUpperCase()
 
+          // Extract exact NVD 2.0 CPE version ranges when available (for Phase 4 precise host matching)
+          const cpeRanges = []
+          const configs = Array.isArray(cve.configurations) ? cve.configurations : []
+          for (const cfg of configs) {
+            for (const node of cfg?.nodes || []) {
+              for (const cm of node?.cpeMatch || []) {
+                if (!cm?.vulnerable) continue
+                const crit = String(cm.criteria || '')
+                if (queryType === 'virtualMatchString' && !crit.startsWith(queryValue)) continue
+                const parts = []
+                if (cm.versionStartIncluding) parts.push(`>= ${cm.versionStartIncluding}`)
+                else if (cm.versionStartExcluding) parts.push(`> ${cm.versionStartExcluding}`)
+                if (cm.versionEndExcluding) parts.push(`< ${cm.versionEndExcluding}`)
+                else if (cm.versionEndIncluding) parts.push(`<= ${cm.versionEndIncluding}`)
+                if (parts.length > 0) {
+                  const lbl = parts.join(', ')
+                  if (!cpeRanges.includes(lbl)) cpeRanges.push(lbl)
+                }
+              }
+            }
+          }
+          const affectedVersionsStr =
+            cpeRanges.length > 0
+              ? `${eco} (${cpeRanges.slice(0, 6).join('; ')})`.slice(0, 255)
+              : `${eco} (${queryType === 'virtualMatchString' ? queryValue : 'NIST NVD 官方公告'})`
+
           const item = {
             cveId: String(cve.id).slice(0, 64),
             ecosystem: eco,
             title: `${eco} ${cve.id} — ${desc.slice(0, 110)}${desc.length > 110 ? '...' : ''}`,
             severity: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(sev) ? sev : 'MEDIUM',
             cvssScore: score,
-            affectedVersions: `${eco} (${queryType === 'virtualMatchString' ? queryValue : 'NIST NVD 官方公告'})`,
+            affectedVersions: affectedVersionsStr,
             descriptionZh: desc.slice(0, 1200),
             detectionPattern: '',
             remediationZh: `請核對伺服器 ${eco} 版本並參考 NVD 官方修補公告：https://nvd.nist.gov/vuln/detail/${cve.id}`,

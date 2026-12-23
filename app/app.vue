@@ -194,7 +194,18 @@ const patchTestForm = reactive({
 const intelData = ref<any>(null)
 const intelEcosystem = ref<'ALL' | 'NODEJS' | 'MYSQL' | 'PHP' | 'NGINX'>('ALL')
 const intelSeverity = ref<'ALL' | 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL')
+const intelOnlyAffected = ref(false)
 const intelSearch = ref('')
+const hostStackBusy = ref(false)
+const showHostStackForm = ref(false)
+const showHostStackGuide = ref(true)
+const hostStackForm = reactive({
+  hostname: '',
+  nodeVersion: '',
+  phpVersions: '',
+  mysqlVersion: '',
+  nginxVersion: ''
+})
 const intelPage = ref(1)
 const intelPageSize = ref<number>(100)
 const intelJumpInput = ref('')
@@ -797,6 +808,7 @@ async function refreshIntel() {
     query: {
       ecosystem: intelEcosystem.value,
       severity: intelSeverity.value,
+      onlyAffected: intelOnlyAffected.value ? '1' : '',
       q: intelSearch.value.trim(),
       page: intelPage.value,
       pageSize: intelPageSize.value
@@ -804,6 +816,68 @@ async function refreshIntel() {
   })
   if (intelData.value?.pagination?.page) {
     intelPage.value = intelData.value.pagination.page
+  }
+}
+
+function openHostStackEditor() {
+  const hp = intelData.value?.hostProfile || overview.value?.hostProfile
+  if (hp) {
+    hostStackForm.hostname = hp.hostname || ''
+    hostStackForm.nodeVersion = hp.nodeVersion || ''
+    hostStackForm.phpVersions = Array.isArray(hp.phpVersions) && hp.phpVersions.length
+      ? hp.phpVersions.join(', ')
+      : hp.phpVersion || ''
+    hostStackForm.mysqlVersion = hp.mysqlVersion || ''
+    hostStackForm.nginxVersion = hp.nginxVersion || ''
+  }
+  showHostStackForm.value = !showHostStackForm.value
+}
+
+async function detectHostStackNow() {
+  hostStackBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch('/api/intel/host-stack', {
+      method: 'POST',
+      body: { mode: 'detect' }
+    })
+    const hp = res?.hostProfile
+    const aff = res?.hostImpact?.affectedTotal ?? 0
+    message.value = `已完成本機軟體指紋健檢（Node ${hp?.nodeVersion || '無'} · PHP ${hp?.phpVersions?.join('/') || '無'} · MySQL ${hp?.mysqlVersion || '無'} · Nginx ${hp?.nginxVersion || '無'}），共比對出 ${aff} 筆影響本機版本的 CVE。`
+    await Promise.all([refreshIntel(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '偵測本機版本失敗'
+  } finally {
+    hostStackBusy.value = false
+  }
+}
+
+async function saveManualHostStack() {
+  hostStackBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch('/api/intel/host-stack', {
+      method: 'POST',
+      body: {
+        mode: 'report',
+        hostname: hostStackForm.hostname.trim(),
+        nodeVersion: hostStackForm.nodeVersion.trim(),
+        phpVersions: hostStackForm.phpVersions.trim(),
+        mysqlVersion: hostStackForm.mysqlVersion.trim(),
+        nginxVersion: hostStackForm.nginxVersion.trim(),
+        source: 'node0-manual'
+      }
+    })
+    const aff = res?.hostImpact?.affectedTotal ?? 0
+    message.value = `已儲存主機版本指紋並重新比對漏洞庫：共 ${aff} 筆 CVE 影響此版本組合。`
+    showHostStackForm.value = false
+    await Promise.all([refreshIntel(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '儲存主機版本失敗'
+  } finally {
+    hostStackBusy.value = false
   }
 }
 
@@ -2206,7 +2280,7 @@ watch(autoRefresh, () => syncPolling())
 watch(pulseWindow, () => {
   hoveredBucketIdx.value = null
 })
-watch([intelEcosystem, intelSeverity, intelPageSize], () => {
+watch([intelEcosystem, intelSeverity, intelPageSize, intelOnlyAffected], () => {
   intelPage.value = 1
   if (activeView.value === 'intel') {
     refreshIntel().catch(() => {})
@@ -4314,15 +4388,202 @@ onUnmounted(() => {
             </div>
           </section>
 
+          <!-- Phase 4 · Host Software Fingerprint × CVE Precision Risk Highlight -->
+          <section class="panel" style="border-color: rgba(255, 93, 58, 0.35);">
+            <div class="panel-head">
+              <div>
+                <div class="kicker-ember">PHASE 4 · HOST SOFTWARE FINGERPRINT × CVE RISK MATCHER</div>
+                <h2>主機軟體指紋健檢 × 精準 CVE 風險亮燈（3 秒看清真正影響本機的漏洞）</h2>
+                <p class="muted small">
+                  自動偵測或排程回報本機實際運行的 Node.js、PHP（支援 aaPanel 多版本共存）、MySQL 與 Nginx 版本號，並自動將真正命中的 CVE 置頂亮紅燈。
+                </p>
+              </div>
+              <div class="row-actions">
+                <button class="btn-ember nowrap-btn" :disabled="hostStackBusy" @click="detectHostStackNow">
+                  {{ hostStackBusy ? '偵測比對中...' : '🔎 一鍵偵測本機版本' }}
+                </button>
+                <button class="btn-outline nowrap-btn" @click="openHostStackEditor">
+                  {{ showHostStackForm ? '收合版本表單' : '✏️ 手動填寫／測試版本' }}
+                </button>
+                <button class="ghost-sm nowrap-btn" @click="showHostStackGuide = !showHostStackGuide">
+                  {{ showHostStackGuide ? '收合使用說明' : '📖 使用說明' }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Plain-Language 3-Step Usage Guide for Phase 4 -->
+            <div v-if="showHostStackGuide" class="p4-guide-box">
+              <div class="p4-guide-title">📖 Phase 4 主機軟體指紋健檢・如何用（3 步看懂）</div>
+              <div class="p4-guide-grid">
+                <div class="p4-guide-step">
+                  <strong>第 1 步：點「🔎 一鍵偵測本機版本」（平常免管）</strong>
+                  <p class="small muted">
+                    點右上角橘色按鈕，系統會唯讀抓取伺服器目前正在跑的 Node.js、全部 PHP 版本、MySQL 與 Nginx 版本（也可在 aaPanel 設定每日 Cron 自動回報）。
+                  </p>
+                </div>
+                <div class="p4-guide-step">
+                  <strong>第 2 步：3 秒看紅燈，只抓打中你的漏洞</strong>
+                  <p class="small muted">
+                    系統自動把上千筆 CVE 比對本機版本：<span class="txt-ember">紅燈「⚠️ 影響本機目前版本」</span> 會自動置頂；<span class="txt-green">綠燈「✅ 本機版本不受影響」</span> 可放心略過；範圍不明的誠實標示 <span class="txt-amber">「🔎 需人工核對」</span>。
+                  </p>
+                </div>
+                <div class="p4-guide-step">
+                  <strong>第 3 步：針對紅燈漏洞「先開補丁、再排升級」</strong>
+                  <p class="small muted">
+                    點下方列表的 <strong>「⚠️ 只看影響本機」</strong>，針對亮紅燈的項目先按右側 <strong>「🛡️ AI 生成虛擬補丁」</strong> 於 Nginx 第 1 毫秒擋下，再安排時間升級本體版本！
+                  </p>
+                </div>
+              </div>
+              <div class="p4-guide-oneliner">
+                💡 <strong>一句話記住：</strong>點「一鍵偵測本機版本」 → 勾「⚠️ 只看影響本機」 → 紅燈優先開虛擬補丁並升級，綠燈直接略過，不用大海撈針！
+              </div>
+            </div>
+
+            <!-- 4 Core Stack Version Cards -->
+            <div class="host-stack-grid">
+              <div
+                class="host-stack-card"
+                :class="{ 'is-affected': (intelData?.hostImpact?.byEcosystem?.NODEJS?.affected || 0) > 0 }"
+              >
+                <div class="row-between">
+                  <span class="chip-dark mono">NODE.JS</span>
+                  <span
+                    class="mini-tag mono"
+                    :class="(intelData?.hostImpact?.byEcosystem?.NODEJS?.affected || 0) > 0 ? 'tag-red' : 'tag-green'"
+                  >
+                    {{
+                      !intelData?.hostProfile?.nodeVersion
+                        ? '未偵測'
+                        : (intelData?.hostImpact?.byEcosystem?.NODEJS?.affected || 0) > 0
+                          ? `⚠️ 影響 ${intelData.hostImpact.byEcosystem.NODEJS.affected} 筆`
+                          : '✅ 0 筆命中'
+                    }}
+                  </span>
+                </div>
+                <strong class="host-ver mono">{{ intelData?.hostProfile?.nodeVersion ? `v${intelData.hostProfile.nodeVersion}` : '尚未偵測' }}</strong>
+                <div class="small muted">已核對安全 {{ intelData?.hostImpact?.byEcosystem?.NODEJS?.safe ?? 0 }} 筆 · 需核對 {{ intelData?.hostImpact?.byEcosystem?.NODEJS?.check ?? 0 }} 筆</div>
+              </div>
+
+              <div
+                class="host-stack-card"
+                :class="{ 'is-affected': (intelData?.hostImpact?.byEcosystem?.PHP?.affected || 0) > 0 }"
+              >
+                <div class="row-between">
+                  <span class="chip-dark mono">PHP (aaPanel 多版本)</span>
+                  <span
+                    class="mini-tag mono"
+                    :class="(intelData?.hostImpact?.byEcosystem?.PHP?.affected || 0) > 0 ? 'tag-red' : 'tag-green'"
+                  >
+                    {{
+                      !intelData?.hostProfile?.phpVersion
+                        ? '未偵測'
+                        : (intelData?.hostImpact?.byEcosystem?.PHP?.affected || 0) > 0
+                          ? `⚠️ 影響 ${intelData.hostImpact.byEcosystem.PHP.affected} 筆`
+                          : '✅ 0 筆命中'
+                    }}
+                  </span>
+                </div>
+                <strong class="host-ver mono">
+                  {{
+                    intelData?.hostProfile?.phpVersions?.length
+                      ? intelData.hostProfile.phpVersions.join(' / ')
+                      : intelData?.hostProfile?.phpVersion || '尚未偵測'
+                  }}
+                </strong>
+                <div class="small muted">已核對安全 {{ intelData?.hostImpact?.byEcosystem?.PHP?.safe ?? 0 }} 筆 · 需核對 {{ intelData?.hostImpact?.byEcosystem?.PHP?.check ?? 0 }} 筆</div>
+              </div>
+
+              <div
+                class="host-stack-card"
+                :class="{ 'is-affected': (intelData?.hostImpact?.byEcosystem?.MYSQL?.affected || 0) > 0 }"
+              >
+                <div class="row-between">
+                  <span class="chip-dark mono">MYSQL</span>
+                  <span
+                    class="mini-tag mono"
+                    :class="(intelData?.hostImpact?.byEcosystem?.MYSQL?.affected || 0) > 0 ? 'tag-red' : 'tag-green'"
+                  >
+                    {{
+                      !intelData?.hostProfile?.mysqlVersion
+                        ? '未偵測'
+                        : (intelData?.hostImpact?.byEcosystem?.MYSQL?.affected || 0) > 0
+                          ? `⚠️ 影響 ${intelData.hostImpact.byEcosystem.MYSQL.affected} 筆`
+                          : '✅ 0 筆命中'
+                    }}
+                  </span>
+                </div>
+                <strong class="host-ver mono">{{ intelData?.hostProfile?.mysqlVersion || '尚未偵測' }}</strong>
+                <div class="small muted">已核對安全 {{ intelData?.hostImpact?.byEcosystem?.MYSQL?.safe ?? 0 }} 筆 · 需核對 {{ intelData?.hostImpact?.byEcosystem?.MYSQL?.check ?? 0 }} 筆</div>
+              </div>
+
+              <div
+                class="host-stack-card"
+                :class="{ 'is-affected': (intelData?.hostImpact?.byEcosystem?.NGINX?.affected || 0) > 0 }"
+              >
+                <div class="row-between">
+                  <span class="chip-dark mono">NGINX</span>
+                  <span
+                    class="mini-tag mono"
+                    :class="(intelData?.hostImpact?.byEcosystem?.NGINX?.affected || 0) > 0 ? 'tag-red' : 'tag-green'"
+                  >
+                    {{
+                      !intelData?.hostProfile?.nginxVersion
+                        ? '未偵測'
+                        : (intelData?.hostImpact?.byEcosystem?.NGINX?.affected || 0) > 0
+                          ? `⚠️ 影響 ${intelData.hostImpact.byEcosystem.NGINX.affected} 筆`
+                          : '✅ 0 筆命中'
+                    }}
+                  </span>
+                </div>
+                <strong class="host-ver mono">{{ intelData?.hostProfile?.nginxVersion || '尚未偵測' }}</strong>
+                <div class="small muted">已核對安全 {{ intelData?.hostImpact?.byEcosystem?.NGINX?.safe ?? 0 }} 筆 · 需核對 {{ intelData?.hostImpact?.byEcosystem?.NGINX?.check ?? 0 }} 筆</div>
+              </div>
+            </div>
+
+            <div v-if="intelData?.hostProfile" class="row-between small muted" style="margin-top: 10px; flex-wrap: wrap; gap: 8px;">
+              <span>
+                主機：<code class="mono">{{ intelData.hostProfile.hostname }}</code>
+                · 系統：{{ intelData.hostProfile.osRelease }}
+                · 來源：<code>{{ intelData.hostProfile.source }}</code>
+              </span>
+              <span class="mono">最後健檢：{{ formatLocalTime(intelData.hostProfile.collectedAt) }}</span>
+            </div>
+
+            <!-- Optional Manual / Test Version Editor -->
+            <div v-if="showHostStackForm" class="inspect-card" style="margin-top: 12px;">
+              <div class="kicker-ember">MANUAL HOST STACK OVERRIDE / TEST</div>
+              <div class="form-grid" style="margin-top: 8px;">
+                <label class="field"><span>Node.js 版本</span><input v-model="hostStackForm.nodeVersion" placeholder="例如 22.12.0" class="input mono" /></label>
+                <label class="field"><span>PHP 版本（多版本請用逗號分隔）</span><input v-model="hostStackForm.phpVersions" placeholder="例如 8.3.7, 8.2.18, 7.4.33" class="input mono" /></label>
+                <label class="field"><span>MySQL 版本</span><input v-model="hostStackForm.mysqlVersion" placeholder="例如 8.0.36" class="input mono" /></label>
+                <label class="field"><span>Nginx 版本</span><input v-model="hostStackForm.nginxVersion" placeholder="例如 1.24.0" class="input mono" /></label>
+              </div>
+              <div class="row-actions" style="margin-top: 10px;">
+                <button class="btn-ember nowrap-btn" :disabled="hostStackBusy" @click="saveManualHostStack">
+                  儲存版本並即時重新比對 CVE
+                </button>
+                <button class="btn-outline nowrap-btn" @click="showHostStackForm = false">取消</button>
+              </div>
+            </div>
+          </section>
+
           <section class="panel">
             <div class="panel-head">
               <div>
                 <h2>已保存漏洞情報清單</h2>
                 <p class="muted small" v-if="intelData?.pagination">
-                  共符合 <strong>{{ intelData.pagination.totalFiltered }}</strong> 筆（全部庫存 {{ intelData.stats?.total ?? 0 }} 筆） · 第 {{ intelData.pagination.page }} / {{ intelData.pagination.totalPages }} 頁（每頁 {{ intelData.pagination.pageSize }} 筆）
+                  共符合 <strong>{{ intelData.pagination.totalFiltered }}</strong> 筆（全部庫存 {{ intelData.stats?.total ?? 0 }} 筆 · 影響本機 <strong class="txt-ember">{{ intelData.hostImpact?.affectedTotal ?? 0 }}</strong> 筆） · 第 {{ intelData.pagination.page }} / {{ intelData.pagination.totalPages }} 頁（每頁 {{ intelData.pagination.pageSize }} 筆）
                 </p>
               </div>
               <div class="row-actions" style="align-items: center;">
+                <button
+                  class="ghost-sm nowrap-btn"
+                  :class="{ 'is-on': intelOnlyAffected }"
+                  :style="intelOnlyAffected ? 'border-color: rgba(255,93,58,0.85); color: #ffd4ca; background: rgba(255,93,58,0.18);' : ''"
+                  @click="intelOnlyAffected = !intelOnlyAffected"
+                >
+                  {{ intelOnlyAffected ? `✓ 只看影響本機 (${intelData?.hostImpact?.affectedTotal ?? 0})` : `⚠️ 只看影響本機 (${intelData?.hostImpact?.affectedTotal ?? 0})` }}
+                </button>
                 <div class="seg-group">
                   <button class="seg-btn" :class="{ active: intelEcosystem === 'ALL' }" @click="intelEcosystem = 'ALL'">全部</button>
                   <button class="seg-btn" :class="{ active: intelEcosystem === 'NODEJS' }" @click="intelEcosystem = 'NODEJS'">Node.js</button>
@@ -4431,7 +4692,12 @@ onUnmounted(() => {
               }}
             </p>
             <div v-else class="list-rows">
-              <div v-for="cve in intelData.items" :key="cve.cveId" class="list-row">
+              <div
+                v-for="cve in intelData.items"
+                :key="cve.cveId"
+                class="list-row"
+                :class="{ 'cve-row-affected': cve.hostMatch?.status === 'AFFECTED' }"
+              >
                 <div class="row-main">
                   <div class="row-badges">
                     <strong class="mono ip-bright">{{ cve.cveId }}</strong>
@@ -4439,11 +4705,38 @@ onUnmounted(() => {
                     <span class="mini-tag" :class="cve.severity === 'CRITICAL' ? 'tag-red' : cve.severity === 'HIGH' ? 'tag-amber' : 'tag-green'">
                       {{ cve.severity }}<template v-if="cve.cvssScore"> · CVSS {{ cve.cvssScore }}</template>
                     </span>
+                    <span
+                      v-if="cve.hostMatch?.status === 'AFFECTED'"
+                      class="mini-tag tag-red"
+                      style="font-weight: 700;"
+                    >
+                      ⚠️ 影響本機目前版本（{{ cve.hostMatch.matchedHostVersion }}）
+                    </span>
+                    <span
+                      v-else-if="cve.hostMatch?.status === 'SAFE'"
+                      class="mini-tag tag-green"
+                    >
+                      ✅ 本機版本不受影響
+                    </span>
+                    <span
+                      v-else-if="cve.hostMatch?.status === 'CHECK_REQUIRED'"
+                      class="mini-tag tag-amber"
+                    >
+                      🔎 需人工核對版本
+                    </span>
                     <span v-if="cve.detectionPattern" class="mini-tag tag-green">即時防禦正則</span>
                     <span v-if="cve.hitCount" class="mini-tag tag-red">命中 {{ cve.hitCount }} 次</span>
                     <span v-if="cve.publishedAt" class="small muted mono">{{ String(cve.publishedAt).slice(0, 10) }}</span>
                   </div>
                   <div class="small" style="color: #e6e8f0; margin-top: 3px;"><strong>{{ cve.title }}</strong></div>
+                  <div
+                    v-if="cve.hostMatch && cve.hostMatch.status !== 'NO_PROFILE'"
+                    class="small"
+                    :class="cve.hostMatch.status === 'AFFECTED' ? 'txt-ember' : cve.hostMatch.status === 'SAFE' ? 'txt-green' : 'muted'"
+                    style="margin-top: 3px;"
+                  >
+                    {{ cve.hostMatch.reasonZh }}
+                  </div>
                   <div class="small muted">{{ cve.descriptionZh }}</div>
                   <div v-if="cve.detectionPattern" class="small muted">
                     偵測特徵：<code class="mono">{{ cve.detectionPattern }}</code>
@@ -5417,6 +5710,85 @@ code {
 @media (max-width: 900px) {
   .cb-metrics-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Phase 4 · Host Software Fingerprint × CVE Risk Highlight */
+.host-stack-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.host-stack-card {
+  background: rgba(255, 255, 255, 0.028);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.host-stack-card.is-affected {
+  border-color: rgba(255, 93, 58, 0.65);
+  background: linear-gradient(135deg, rgba(255, 93, 58, 0.12), rgba(20, 22, 30, 0.72));
+  box-shadow: 0 0 18px rgba(255, 93, 58, 0.14);
+}
+.host-ver {
+  font-size: 1.18rem;
+  color: #fff;
+  word-break: break-word;
+}
+.cve-row-affected {
+  border-left: 3px solid #ff5d3a !important;
+  background: linear-gradient(90deg, rgba(255, 93, 58, 0.10), rgba(255, 255, 255, 0.015)) !important;
+}
+.p4-guide-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(16, 22, 34, 0.78);
+  border: 1px solid rgba(0, 212, 255, 0.28);
+}
+.p4-guide-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #9ceeff;
+  margin-bottom: 8px;
+}
+.p4-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.p4-guide-step {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 11px;
+  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.p4-guide-step strong {
+  color: #fff;
+}
+.p4-guide-oneliner {
+  margin-top: 9px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(45, 212, 126, 0.10);
+  border: 1px solid rgba(45, 212, 126, 0.30);
+  font-size: 0.8rem;
+  color: #c8f9de;
+}
+@media (max-width: 1024px) {
+  .host-stack-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .p4-guide-grid {
+    grid-template-columns: 1fr;
   }
 }
 

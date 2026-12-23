@@ -1,6 +1,6 @@
 import { getCircuitBreaker } from '../utils/circuitBreakerEngine.mjs'
 import { getGeoCache, getShieldStore } from '../utils/getStore'
-import { getDatabaseStatus, listVirtualPatches, queryTimelineEventsFromDb } from '../utils/prismaDb'
+import { getDatabaseStatus, getHostAssetProfile, listVirtualPatches, queryTimelineEventsFromDb } from '../utils/prismaDb'
 import { getShieldConfig } from '../utils/runtimeConfig'
 import { buildTimelineBuckets, parseAllowlist } from '../utils/shieldCore.mjs'
 
@@ -373,11 +373,12 @@ export default defineEventHandler(async (event) => {
     if (ev?.ip) candidateIps.push(String(ev.ip))
   }
 
-  const [geoMap, database, virtualPatches, dbTimelineEvents] = await Promise.all([
+  const [geoMap, database, virtualPatches, dbTimelineEvents, hostProfile] = await Promise.all([
     geoCache.lookupMany(candidateIps, { maxLiveLookups: 6, timeoutMs: 2000 }),
     getDatabaseStatus(),
     listVirtualPatches(),
-    queryTimelineEventsFromDb(365)
+    queryTimelineEventsFromDb(365),
+    getHostAssetProfile()
   ])
 
   // Union 365-day MySQL SecurityEvent history + live in-memory events (deduped by event id)
@@ -436,6 +437,7 @@ export default defineEventHandler(async (event) => {
       apiKey: config.googleMapsApiKey || ''
     },
     database,
+    hostProfile,
     virtualPatches: {
       total: virtualPatches.length,
       active: virtualPatches.filter((p: any) => p.status === 'ACTIVE').length,

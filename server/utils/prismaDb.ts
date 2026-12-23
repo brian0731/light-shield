@@ -9,6 +9,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { CURATED_VULN_INTEL } from './cveCatalog.mjs'
 import {
+  evaluateAllCvesAgainstHostStack,
+  normalizeHostStackInput
+} from './hostFingerprintEngine.mjs'
+import {
   buildPatchTriTransparent,
   compileVirtualPatchNginx,
   syncNginxVirtualPatchesFile
@@ -22,6 +26,7 @@ let lastDbConnected = false
 
 const LOCAL_INTEL_FILE = path.resolve(process.cwd(), 'data', 'vuln-intel.json')
 const LOCAL_VPATCH_FILE = path.resolve(process.cwd(), 'data', 'virtual-patches.json')
+const LOCAL_HOST_PROFILE_FILE = path.resolve(process.cwd(), 'data', 'host-fingerprint.json')
 
 function readLocalVirtualPatches(): any[] {
   try {
@@ -996,5 +1001,199 @@ export async function getIpOffenderHistory(ip: string, localStore?: any) {
     }
   } catch {
     return { priorBlocksCount: localBlocks, priorThreats30d: localThreats }
+  }
+}
+
+function readLocalHostProfile() {
+  try {
+    if (fs.existsSync(LOCAL_HOST_PROFILE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_HOST_PROFILE_FILE, 'utf8'))
+      if (parsed && typeof parsed === 'object') return normalizeHostStackInput(parsed)
+    }
+  } catch {
+    // ignore corrupt fallback file
+  }
+  return null
+}
+
+function writeLocalHostProfile(profile: any) {
+  try {
+    fs.mkdirSync(path.dirname(LOCAL_HOST_PROFILE_FILE), { recursive: true })
+    fs.writeFileSync(LOCAL_HOST_PROFILE_FILE, JSON.stringify(profile, null, 2), 'utf8')
+  } catch {
+    // non-fatal
+  }
+}
+
+/**
+ * Phase 4 · Load saved HostAssetProfile (MySQL Prisma first, graceful fallback to local JSON).
+ */
+export async function getHostAssetProfile(hostKey = 'primary-host') {
+  const prisma = await getPrismaClient()
+  if (prisma?.hostAssetProfile) {
+    try {
+      const row = await prisma.hostAssetProfile.findUnique({ where: { hostKey } })
+      if (row) {
+        let phpVersions: string[] = []
+        try {
+          const parsed = JSON.parse(row.phpVersionsJson || '[]')
+          if (Array.isArray(parsed)) phpVersions = parsed
+        } catch {
+          // ignore
+        }
+        return normalizeHostStackInput({
+          hostKey: row.hostKey,
+          hostname: row.hostname,
+          osRelease: row.osRelease,
+          nodeVersion: row.nodeVersion,
+          phpVersion: row.phpVersion,
+          phpVersions,
+          mysqlVersion: row.mysqlVersion,
+          nginxVersion: row.nginxVersion,
+          source: row.source,
+          collectedAt: row.collectedAt
+        })
+      }
+    } catch {
+      // graceful fallback if HostAssetProfile table hasn't been pushed yet
+    }
+  }
+  return readLocalHostProfile()
+}
+
+/**
+ * Phase 4 · Save HostAssetProfile to MySQL Prisma + local JSON mirror.
+ */
+export async function saveHostAssetProfile(input: any) {
+  const normalized = normalizeHostStackInput(input)
+  writeLocalHostProfile(normalized)
+
+  const prisma = await getPrismaClient()
+  if (prisma?.hostAssetProfile) {
+    try {
+      await prisma.hostAssetProfile.upsert({
+        where: { hostKey: normalized.hostKey },
+        update: {
+          hostname: normalized.hostname,
+          osRelease: normalized.osRelease,
+          nodeVersion: normalized.nodeVersion,
+          phpVersion: normalized.phpVersion,
+          phpVersionsJson: JSON.stringify(normalized.phpVersions),
+          mysqlVersion: normalized.mysqlVersion,
+          nginxVersion: normalized.nginxVersion,
+          source: normalized.source,
+          collectedAt: new Date(normalized.collectedAt)
+        },
+        create: {
+          hostKey: normalized.hostKey,
+          hostname: normalized.hostname,
+          osRelease: normalized.osRelease,
+          nodeVersion: normalized.nodeVersion,
+          phpVersion: normalized.phpVersion,
+          phpVersionsJson: JSON.stringify(normalized.phpVersions),
+          mysqlVersion: normalized.mysqlVersion,
+          nginxVersion: normalized.nginxVersion,
+          source: normalized.source,
+          collectedAt: new Date(normalized.collectedAt)
+        }
+      })
+      return { storage: 'mysql-prisma', profile: normalized }
+    } catch {
+      // table not migrated yet; local JSON mirror already saved
+    }
+  }
+  return { storage: 'local-json-fallback', profile: normalized }
+}
+
+/**
+ * Phase 4 · Query all stored CVEs and annotate/sort/filter against HostAssetProfile.
+ */
+export async function queryVulnerabilityIntelWithHostMatch({
+  ecosystem = 'ALL',
+  severity = 'ALL',
+  search = '',
+  onlyAffected = false,
+  page = 1,
+  pageSize = 100,
+  hostProfile = null as any
+} = {}) {
+  const profile = hostProfile !== undefined && hostProfile !== null ? hostProfile : await getHostAssetProfile()
+  const safePageSize = Math.min(Math.max(10, Number(pageSize) || 100), 200)
+  const requestedPage = Math.max(1, Number(page) || 1)
+  const ecoFilter = ecosystem && ecosystem !== 'ALL' ? String(ecosystem).toUpperCase() : ''
+  const sevFilter = severity && severity !== 'ALL' ? String(severity).toUpperCase() : ''
+  const q = String(search || '').trim().toLowerCase()
+
+  let allItems: any[] = []
+  const prisma = await getPrismaClient()
+  if (prisma) {
+    try {
+      allItems = await prisma.vulnerabilityIntel.findMany({
+        orderBy: [
+          { enabled: 'desc' },
+          { hitCount: 'desc' },
+          { publishedAt: 'desc' },
+          { id: 'desc' }
+        ],
+        take: 10_000
+      })
+    } catch (err: any) {
+      lastDbError = err?.message || lastDbError
+      allItems = readLocalIntel()
+    }
+  } else {
+    allItems = readLocalIntel()
+  }
+
+  const evaluated = evaluateAllCvesAgainstHostStack(allItems, profile)
+  const stats = {
+    total: allItems.length,
+    nodejs: allItems.filter((i: any) => i.ecosystem === 'NODEJS').length,
+    mysql: allItems.filter((i: any) => i.ecosystem === 'MYSQL').length,
+    php: allItems.filter((i: any) => i.ecosystem === 'PHP').length,
+    nginx: allItems.filter((i: any) => i.ecosystem === 'NGINX').length,
+    activePatternCount: allItems.filter((i: any) => i.enabled && i.detectionPattern).length,
+    totalHits: allItems.reduce((sum: number, i: any) => sum + Number(i.hitCount || 0), 0)
+  }
+
+  const filtered = evaluated.items.filter((item: any) => {
+    if (onlyAffected && item.hostMatch?.status !== 'AFFECTED') return false
+    if (ecoFilter && String(item.ecosystem || '').toUpperCase() !== ecoFilter) return false
+    if (sevFilter && String(item.severity || '').toUpperCase() !== sevFilter) return false
+    if (q) {
+      const hay = [
+        item.cveId,
+        item.title,
+        item.descriptionZh,
+        item.affectedVersions,
+        item.detectionPattern,
+        item.remediationZh,
+        item.ecosystem,
+        item.hostMatch?.matchedHostVersion || '',
+        item.hostMatch?.reasonZh || ''
+      ]
+        .join(' ')
+        .toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+
+  const totalFiltered = filtered.length
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / safePageSize))
+  const safePage = Math.min(requestedPage, totalPages)
+  const items = filtered.slice((safePage - 1) * safePageSize, safePage * safePageSize)
+
+  return {
+    items,
+    pagination: {
+      page: safePage,
+      pageSize: safePageSize,
+      totalFiltered,
+      totalPages
+    },
+    stats,
+    hostProfile: profile,
+    hostImpact: evaluated.summary
   }
 }

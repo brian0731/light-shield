@@ -909,3 +909,105 @@ test('Phase 3 Thermodynamic Circuit Breaker auto-trips overly-broad rule on 30 d
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Phase 4 Host Software Fingerprint accurately matches SemVer/multi-PHP ranges, stays honest on framework CVEs, and sorts affected CVEs to top', async () => {
+  const {
+    compareVersions,
+    evaluateAllCvesAgainstHostStack,
+    evaluateCveAgainstHostStack,
+    normalizeHostStackInput
+  } = await import('../server/utils/hostFingerprintEngine.mjs')
+
+  assert.equal(compareVersions('8.3.10', '8.3.8'), 1)
+  assert.equal(compareVersions('22.13.1', '22.13.1'), 0)
+  assert.equal(compareVersions('1.24.0', '1.26.3'), -1)
+
+  const hostProfile = normalizeHostStackInput({
+    hostname: 'aapanel-prod-hk',
+    nodeVersion: 'v22.12.0',
+    phpVersions: '8.3.12, 8.2.18',
+    mysqlVersion: '8.0.36',
+    nginxVersion: '1.24.0',
+    source: 'aapanel-cron-fingerprint'
+  })
+  assert.equal(hostProfile.nodeVersion, '22.12.0')
+  assert.deepEqual(hostProfile.phpVersions, ['8.3.12', '8.2.18'])
+
+  const sampleCves = [
+    {
+      cveId: 'CVE-2024-4577',
+      ecosystem: 'PHP',
+      severity: 'CRITICAL',
+      title: 'PHP-CGI Best-Fit Argument Injection RCE',
+      affectedVersions: 'PHP 8.3 < 8.3.8, 8.2 < 8.2.20, 8.1 < 8.1.29',
+      descriptionZh: ''
+    },
+    {
+      cveId: 'CVE-2025-23083',
+      ecosystem: 'NODEJS',
+      severity: 'HIGH',
+      title: 'Node.js Worker Permission Model Bypass',
+      affectedVersions: 'Node.js 20.x < 20.18.2, 22.x < 22.13.1',
+      descriptionZh: ''
+    },
+    {
+      cveId: 'CVE-2025-99999-SAFE',
+      ecosystem: 'NODEJS',
+      severity: 'CRITICAL',
+      title: 'Old Node.js 18.x bug',
+      affectedVersions: 'Node.js 18.x < 18.20.4',
+      descriptionZh: ''
+    },
+    {
+      cveId: 'CVE-2025-21000-NVD',
+      ecosystem: 'MYSQL',
+      severity: 'HIGH',
+      title: 'MySQL Server Optimizer vulnerability',
+      affectedVersions: 'MYSQL (cpe:2.3:a:oracle:mysql)',
+      descriptionZh: 'Supported versions that are affected are 8.0.0-8.0.40 and 8.4.0-8.4.3.'
+    },
+    {
+      cveId: 'CVE-2025-29927',
+      ecosystem: 'NODEJS',
+      severity: 'CRITICAL',
+      title: 'Node.js / Next.js x-middleware-subrequest Authorization Bypass',
+      affectedVersions: 'Next.js 11.1.4–15.2.2 (Node.js SSR frameworks)',
+      descriptionZh: ''
+    },
+    {
+      cveId: 'CVE-2025-88888-NGINX',
+      ecosystem: 'NGINX',
+      severity: 'MEDIUM',
+      title: 'Nginx HTTP/3 issue',
+      affectedVersions: 'NGINX (>= 1.25.0, < 1.27.4)',
+      descriptionZh: ''
+    }
+  ]
+
+  // Multi-PHP: 8.3.12 is safe, but 8.2.18 IS < 8.2.20 -> must flag AFFECTED on PHP 8.2.18!
+  const phpMatch = evaluateCveAgainstHostStack(sampleCves[0], hostProfile)
+  assert.equal(phpMatch.status, 'AFFECTED')
+  assert.ok(phpMatch.matchedHostVersion.includes('8.2.18'))
+
+  // Node 22.12.0 < 22.13.1 -> AFFECTED; Node 18.x bug -> SAFE
+  assert.equal(evaluateCveAgainstHostStack(sampleCves[1], hostProfile).status, 'AFFECTED')
+  assert.equal(evaluateCveAgainstHostStack(sampleCves[2], hostProfile).status, 'SAFE')
+
+  // NVD prose range for MySQL 8.0.36 inside 8.0.0-8.0.40 -> AFFECTED
+  assert.equal(evaluateCveAgainstHostStack(sampleCves[3], hostProfile).status, 'AFFECTED')
+
+  // Third-party framework (Next.js) must honestly mark CHECK_REQUIRED rather than falsely claiming SAFE/AFFECTED from Node binary version
+  assert.equal(evaluateCveAgainstHostStack(sampleCves[4], hostProfile).status, 'CHECK_REQUIRED')
+
+  // Nginx 1.24.0 outside [1.25.0, 1.27.4) -> SAFE
+  assert.equal(evaluateCveAgainstHostStack(sampleCves[5], hostProfile).status, 'SAFE')
+
+  // Full evaluation sorts AFFECTED CVEs strictly to top and counts accurately
+  const allEval = evaluateAllCvesAgainstHostStack(sampleCves, hostProfile)
+  assert.equal(allEval.summary.affectedTotal, 3)
+  assert.equal(allEval.summary.affectedCritical, 1)
+  assert.equal(allEval.summary.safeTotal, 2)
+  assert.equal(allEval.summary.checkRequiredTotal, 1)
+  assert.equal(allEval.items[0].hostMatch.status, 'AFFECTED')
+  assert.equal(allEval.items[0].cveId, 'CVE-2024-4577')
+})
