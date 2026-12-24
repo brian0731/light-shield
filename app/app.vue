@@ -19,6 +19,14 @@ import { ThreatMapFxEngine, type FxInterceptEvent } from '~/utils/threatMapFx'
 type NavView = 'dashboard' | 'ai-trace' | 'incidents' | 'patches' | 'edge' | 'intel' | 'reports' | 'vault'
 const VALID_NAV_VIEWS: NavView[] = ['dashboard', 'ai-trace', 'incidents', 'patches', 'edge', 'intel', 'reports', 'vault']
 const ACTIVE_VIEW_STORAGE_KEY = 'lightshield_active_view'
+const MAP_WINDOW_STORAGE_KEY = 'lightshield_map_window'
+type MapWindow = '1d' | '7d' | 'all'
+const mapWindow = ref<MapWindow>('1d')
+const mapWindowOptions: Array<{ key: MapWindow; label: string; title: string }> = [
+  { key: '1d', label: '1 天', title: '僅顯示近 1 天 (24H) 攻擊熱點' },
+  { key: '7d', label: '7 天', title: '顯示近 1 星期 (7 天) 攻擊熱點' },
+  { key: 'all', label: '全部', title: '顯示全部累計攻擊熱點' }
+]
 
 function isValidNavView(val: string | null | undefined): val is NavView {
   return Boolean(val && VALID_NAV_VIEWS.includes(val as NavView))
@@ -1601,12 +1609,15 @@ const aiPulseBars = computed(() => {
   })
 })
 
-// Projected GeoIP Threat Map hotspots + attack arcs to Hong Kong server
+// Projected GeoIP Threat Map hotspots + attack arcs to Hong Kong server (filtered by 1d / 7d / all)
 const projectedMap = computed(() => {
-  const tm = monitorData.value.threatMap
+  const tm = monitorData.value.threatMap || {}
+  const activeSlice = tm.windows?.[mapWindow.value] || tm
+  const rawPoints = activeSlice?.points || []
+  const topLocations = activeSlice?.topLocations || []
   const srv = projectGeo(tm.serverNode?.lat ?? 22.3193, tm.serverNode?.lon ?? 114.1694)
-  const maxC = Math.max(1, ...(tm.points || []).map((p: any) => p.count || 1))
-  const points = (tm.points || []).map((pt: any) => {
+  const maxC = Math.max(1, ...rawPoints.map((p: any) => p.count || 1))
+  const points = rawPoints.map((pt: any) => {
     const pos = projectGeo(pt.lat, pt.lon)
     const ratio = (pt.count || 1) / maxC
     const r = Number((10 + ratio * 22).toFixed(1))
@@ -1618,7 +1629,7 @@ const projectedMap = computed(() => {
       arcPath: buildArcPath(pos.x, pos.y, srv.x, srv.y)
     }
   })
-  return { server: { ...tm.serverNode, ...srv }, points, topLocations: tm.topLocations || [] }
+  return { server: { ...tm.serverNode, ...srv }, points, topLocations }
 })
 
 // Selectable Timeframe Waveform Chart geometry (10m / 30m / 1h / 6h / 24h)
@@ -2484,6 +2495,16 @@ watch(autoRefresh, () => syncPolling())
 watch(pulseWindow, () => {
   hoveredBucketIdx.value = null
 })
+watch(mapWindow, (val) => {
+  hoveredMapPoint.value = null
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(MAP_WINDOW_STORAGE_KEY, val)
+    } catch {
+      // ignore
+    }
+  }
+})
 watch([intelEcosystem, intelSeverity, intelPageSize, intelOnlyAffected], () => {
   intelPage.value = 1
   if (activeView.value === 'intel') {
@@ -2616,6 +2637,10 @@ onMounted(async () => {
     if (restored && restored !== 'dashboard') {
       activeView.value = restored
       persistActiveView(restored)
+    }
+    const savedMapWindow = window.localStorage.getItem(MAP_WINDOW_STORAGE_KEY)
+    if (savedMapWindow === '1d' || savedMapWindow === '7d' || savedMapWindow === 'all') {
+      mapWindow.value = savedMapWindow
     }
   } catch {
     // ignore
@@ -3137,6 +3162,18 @@ onUnmounted(() => {
                   </p>
                 </div>
                 <div class="map-meta">
+                  <div class="seg-group" role="group" aria-label="地圖時間範圍">
+                    <button
+                      v-for="opt in mapWindowOptions"
+                      :key="opt.key"
+                      class="seg-btn"
+                      :class="{ active: mapWindow === opt.key }"
+                      :title="opt.title"
+                      @click="mapWindow = opt.key"
+                    >
+                      {{ opt.label }}
+                    </button>
+                  </div>
                   <span class="chip-dark">已定位 {{ projectedMap.points.length }} 熱點</span>
                   <button
                     class="ghost-sm cyber-pulse-btn nowrap-btn"

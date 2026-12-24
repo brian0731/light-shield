@@ -907,7 +907,22 @@ export async function syncVirtualPatchesToNginx() {
 }
 
 // Lightweight 15-second cached reader for 1-year Attack Pulse Timeline analytics
-let timelineDbCache: { fetchedAt: number; rows: Array<{ id: string; timestamp: string; hybridAction: string; isTest: boolean }> } = {
+let timelineDbCache: {
+  fetchedAt: number
+  rows: Array<{
+    id: string
+    timestamp: string
+    hybridAction: string
+    isTest: boolean
+    ip: string
+    severity: string
+    geoCountry: string
+    geoCity: string
+    geoLat: number | null
+    geoLon: number | null
+    geoIsp: string
+  }>
+} = {
   fetchedAt: 0,
   rows: []
 }
@@ -928,7 +943,14 @@ export async function queryTimelineEventsFromDb(days = 365) {
         eventId: true,
         timestamp: true,
         hybridAction: true,
-        isTest: true
+        isTest: true,
+        ip: true,
+        severity: true,
+        geoCountry: true,
+        geoCity: true,
+        geoLat: true,
+        geoLon: true,
+        geoIsp: true
       },
       orderBy: { timestamp: 'asc' },
       take: 50_000
@@ -937,7 +959,14 @@ export async function queryTimelineEventsFromDb(days = 365) {
       id: String(r.eventId || ''),
       timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp || ''),
       hybridAction: String(r.hybridAction || 'ALLOW'),
-      isTest: Boolean(r.isTest)
+      isTest: Boolean(r.isTest),
+      ip: String(r.ip || ''),
+      severity: String(r.severity || 'LOW').toUpperCase(),
+      geoCountry: String(r.geoCountry || ''),
+      geoCity: String(r.geoCity || ''),
+      geoLat: typeof r.geoLat === 'number' ? r.geoLat : null,
+      geoLon: typeof r.geoLon === 'number' ? r.geoLon : null,
+      geoIsp: String(r.geoIsp || '')
     }))
     timelineDbCache = { fetchedAt: now, rows }
     return rows

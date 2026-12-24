@@ -6,6 +6,175 @@ import { buildTimelineBuckets, parseAllowlist } from '../utils/shieldCore.mjs'
 
 const SEVERITY_RANK: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 }
 
+function buildThreatMapSlice(
+  sourceEvents: any[],
+  tempBlocksMap: Record<string, any>,
+  geoMap: Record<string, any>,
+  includeBlocksInMap: boolean,
+  windowMs: number,
+  nowMs: number
+) {
+  const cutoffMs = windowMs > 0 ? nowMs - windowMs : 0
+  const mapSourceIps: Record<
+    string,
+    {
+      ip: string
+      count: number
+      highestSeverity: string
+      isBlocked: boolean
+      permanent: boolean
+      inlineGeo: any
+    }
+  > = {}
+
+  for (const ev of sourceEvents) {
+    if (!ev || ev.hybridAction === 'ALLOW') continue
+    const ts = Date.parse(String(ev.timestamp || ''))
+    if (cutoffMs > 0 && (!Number.isFinite(ts) || ts < cutoffMs)) continue
+
+    const ip = String(ev.ip || '').trim()
+    if (!ip || ip === '0.0.0.0') continue
+    const sev = String(ev.severity || 'LOW').toUpperCase()
+    const blk = tempBlocksMap[ip] || null
+
+    if (!mapSourceIps[ip]) {
+      mapSourceIps[ip] = {
+        ip,
+        count: 0,
+        highestSeverity: sev,
+        isBlocked: Boolean(blk),
+        permanent: Boolean(blk?.permanent),
+        inlineGeo: null
+      }
+    }
+    const entry = mapSourceIps[ip]
+    entry.count++
+    if ((SEVERITY_RANK[sev] || 0) > (SEVERITY_RANK[entry.highestSeverity] || 0)) {
+      entry.highestSeverity = sev
+    }
+    if (!entry.inlineGeo && typeof ev.geoLat === 'number' && typeof ev.geoLon === 'number') {
+      const label = [ev.geoCity, ev.geoCountry].filter(Boolean).join(', ') || ev.geoCountry || '定位中'
+      entry.inlineGeo = {
+        resolved: true,
+        lat: ev.geoLat,
+        lon: ev.geoLon,
+        city: ev.geoCity || '',
+        country: ev.geoCountry || '',
+        countryCode: '',
+        label,
+        isp: ev.geoIsp || ''
+      }
+    }
+  }
+
+  if (includeBlocksInMap) {
+    for (const blk of Object.values(tempBlocksMap)) {
+      if (!blk || blk.isTest) continue
+      const ip = String(blk.ip || '').trim()
+      if (!ip) continue
+      const blkTs = Date.parse(String(blk.blockedAt || blk.createdAt || blk.updatedAt || ''))
+      if (cutoffMs > 0 && Number.isFinite(blkTs) && blkTs < cutoffMs) continue
+      if (!mapSourceIps[ip]) {
+        mapSourceIps[ip] = {
+          ip,
+          count: 1,
+          highestSeverity: blk.permanent ? 'CRITICAL' : 'HIGH',
+          isBlocked: true,
+          permanent: Boolean(blk.permanent),
+          inlineGeo: null
+        }
+      }
+    }
+  }
+
+  const geoBuckets: Record<
+    string,
+    {
+      id: string
+      label: string
+      city: string
+      country: string
+      countryCode: string
+      lat: number
+      lon: number
+      count: number
+      blockedCount: number
+      highestSeverity: string
+      ips: string[]
+      isp: string
+    }
+  > = {}
+
+  const regionSummaryMap: Record<
+    string,
+    { label: string; countryCode: string; count: number; highestSeverity: string; ips: string[] }
+  > = {}
+
+  for (const src of Object.values(mapSourceIps)) {
+    const geo = geoMap[src.ip]?.resolved ? geoMap[src.ip] : src.inlineGeo || geoMap[src.ip]
+    const label = geo?.label || '定位中'
+    const cc = geo?.countryCode || '--'
+    if (!regionSummaryMap[label]) {
+      regionSummaryMap[label] = {
+        label,
+        countryCode: cc,
+        count: 0,
+        highestSeverity: src.highestSeverity,
+        ips: []
+      }
+    }
+    regionSummaryMap[label].count += src.count
+    if (!regionSummaryMap[label].ips.includes(src.ip)) {
+      regionSummaryMap[label].ips.push(src.ip)
+    }
+    if ((SEVERITY_RANK[src.highestSeverity] || 0) > (SEVERITY_RANK[regionSummaryMap[label].highestSeverity] || 0)) {
+      regionSummaryMap[label].highestSeverity = src.highestSeverity
+    }
+
+    if (geo?.resolved && typeof geo.lat === 'number' && typeof geo.lon === 'number') {
+      const bucketKey = `${geo.lat.toFixed(1)},${geo.lon.toFixed(1)}`
+      if (!geoBuckets[bucketKey]) {
+        geoBuckets[bucketKey] = {
+          id: bucketKey,
+          label: geo.label,
+          city: geo.city || '',
+          country: geo.country || '',
+          countryCode: geo.countryCode || '',
+          lat: geo.lat,
+          lon: geo.lon,
+          count: 0,
+          blockedCount: 0,
+          highestSeverity: src.highestSeverity,
+          ips: [],
+          isp: geo.isp || ''
+        }
+      }
+      const gb = geoBuckets[bucketKey]
+      gb.count += src.count
+      if (src.isBlocked) gb.blockedCount++
+      if (!gb.ips.includes(src.ip)) gb.ips.push(src.ip)
+      if ((SEVERITY_RANK[src.highestSeverity] || 0) > (SEVERITY_RANK[gb.highestSeverity] || 0)) {
+        gb.highestSeverity = src.highestSeverity
+      }
+    }
+  }
+
+  const points = Object.values(geoBuckets)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 24)
+
+  const maxRegionCount = Math.max(1, ...Object.values(regionSummaryMap).map((r) => r.count))
+  const topLocations = Object.values(regionSummaryMap)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8)
+    .map((r) => ({
+      ...r,
+      barPct: Math.max(6, Math.round((r.count / maxRegionCount) * 100))
+    }))
+
+  return { points, topLocations }
+}
+
 function buildMonitorTelemetry(
   events: any[],
   tempBlocksMap: Record<string, any>,
@@ -104,125 +273,9 @@ function buildMonitorTelemetry(
     }
   }
 
-  // Also include active manually/auto blocked PROD IPs on the Geo Threat Map even if they had no event log yet
-  const mapSourceIps: Record<
-    string,
-    { ip: string; count: number; highestSeverity: string; isBlocked: boolean; permanent: boolean }
-  > = {}
-
-  for (const item of Object.values(ipMap)) {
-    const blk = tempBlocksMap[item.ip] || null
-    mapSourceIps[item.ip] = {
-      ip: item.ip,
-      count: item.count,
-      highestSeverity: item.highestSeverity,
-      isBlocked: Boolean(blk),
-      permanent: Boolean(blk?.permanent)
-    }
-  }
-
-  if (includeBlocksInMap) {
-    for (const blk of Object.values(tempBlocksMap)) {
-      if (blk.isTest) continue
-      const ip = String(blk.ip || '')
-      if (!ip) continue
-      if (!mapSourceIps[ip]) {
-        mapSourceIps[ip] = {
-          ip,
-          count: 1,
-          highestSeverity: blk.permanent ? 'CRITICAL' : 'HIGH',
-          isBlocked: true,
-          permanent: Boolean(blk.permanent)
-        }
-      }
-    }
-  }
-
-  // Aggregate GeoIP locations for Threat Map hotspots & Top Attack Regions
-  const geoBuckets: Record<
-    string,
-    {
-      id: string
-      label: string
-      city: string
-      country: string
-      countryCode: string
-      lat: number
-      lon: number
-      count: number
-      blockedCount: number
-      highestSeverity: string
-      ips: string[]
-      isp: string
-    }
-  > = {}
-
-  const regionSummaryMap: Record<
-    string,
-    { label: string; countryCode: string; count: number; highestSeverity: string; ips: string[] }
-  > = {}
-
-  for (const src of Object.values(mapSourceIps)) {
-    const geo = geoMap[src.ip]
-    const label = geo?.label || '定位中'
-    const cc = geo?.countryCode || '--'
-    if (!regionSummaryMap[label]) {
-      regionSummaryMap[label] = {
-        label,
-        countryCode: cc,
-        count: 0,
-        highestSeverity: src.highestSeverity,
-        ips: []
-      }
-    }
-    regionSummaryMap[label].count += src.count
-    if (!regionSummaryMap[label].ips.includes(src.ip)) {
-      regionSummaryMap[label].ips.push(src.ip)
-    }
-    if ((SEVERITY_RANK[src.highestSeverity] || 0) > (SEVERITY_RANK[regionSummaryMap[label].highestSeverity] || 0)) {
-      regionSummaryMap[label].highestSeverity = src.highestSeverity
-    }
-
-    if (geo?.resolved && typeof geo.lat === 'number' && typeof geo.lon === 'number') {
-      const bucketKey = `${geo.lat.toFixed(1)},${geo.lon.toFixed(1)}`
-      if (!geoBuckets[bucketKey]) {
-        geoBuckets[bucketKey] = {
-          id: bucketKey,
-          label: geo.label,
-          city: geo.city || '',
-          country: geo.country || '',
-          countryCode: geo.countryCode || '',
-          lat: geo.lat,
-          lon: geo.lon,
-          count: 0,
-          blockedCount: 0,
-          highestSeverity: src.highestSeverity,
-          ips: [],
-          isp: geo.isp || ''
-        }
-      }
-      const gb = geoBuckets[bucketKey]
-      gb.count += src.count
-      if (src.isBlocked) gb.blockedCount++
-      if (!gb.ips.includes(src.ip)) gb.ips.push(src.ip)
-      if ((SEVERITY_RANK[src.highestSeverity] || 0) > (SEVERITY_RANK[gb.highestSeverity] || 0)) {
-        gb.highestSeverity = src.highestSeverity
-      }
-    }
-  }
-
-  const mapPoints = Object.values(geoBuckets)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 24)
-
-  const maxRegionCount = Math.max(1, ...Object.values(regionSummaryMap).map((r) => r.count))
-  const topLocations = Object.values(regionSummaryMap)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 8)
-    .map((r) => ({
-      ...r,
-      barPct: Math.max(6, Math.round((r.count / maxRegionCount) * 100))
-    }))
+  const map1d = buildThreatMapSlice(tlEvents, tempBlocksMap, geoMap, includeBlocksInMap, 86_400_000, nowMs)
+  const map7d = buildThreatMapSlice(tlEvents, tempBlocksMap, geoMap, includeBlocksInMap, 7 * 86_400_000, nowMs)
+  const mapAll = buildThreatMapSlice(tlEvents, tempBlocksMap, geoMap, includeBlocksInMap, 0, nowMs)
 
   const totalThreats = Object.values(categoryMap).reduce((sum, c) => sum + c.count, 0)
   const categories = Object.values(categoryMap)
@@ -342,8 +395,13 @@ function buildMonitorTelemetry(
         lat: 22.3193,
         lon: 114.1694
       },
-      points: mapPoints,
-      topLocations
+      points: map1d.points,
+      topLocations: map1d.topLocations,
+      windows: {
+        '1d': map1d,
+        '7d': map7d,
+        all: mapAll
+      }
     }
   }
 }
@@ -399,7 +457,14 @@ export default defineEventHandler(async (event) => {
         id: key,
         timestamp: ev.timestamp,
         hybridAction: ev.hybridAction,
-        isTest: Boolean(ev.isTest)
+        isTest: Boolean(ev.isTest),
+        ip: String(ev.ip || ''),
+        severity: String(ev.severity || 'LOW').toUpperCase(),
+        geoCountry: '',
+        geoCity: '',
+        geoLat: null,
+        geoLon: null,
+        geoIsp: ''
       })
     }
   }
