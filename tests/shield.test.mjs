@@ -1160,3 +1160,99 @@ test('Phase 5 Edge WAF Sync signs Tencent Cloud EdgeOne TC3-HMAC-SHA256, syncs b
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Same-IP Node 0 approvals merge automatically on enqueue and batch-resolve legacy duplicates in 1 click', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-shield-merge-approval-'))
+  try {
+    const store = new ShieldStore(tmpDir)
+
+    // 1. Enqueue 3 alerts for the exact same IP -> must merge into 1 PENDING approval with mergedCount=3
+    const first = store.enqueueApproval({
+      id: 'apr-1',
+      eventId: 'evt-1',
+      timestamp: '2026-12-24T01:00:00.000Z',
+      ip: '2.57.122.165',
+      method: 'SSH',
+      path: '/ssh/auth',
+      severity: 'MEDIUM',
+      reasonZh: 'SSH scan #1',
+      status: 'PENDING',
+      isTest: false
+    })
+    store.enqueueApproval({
+      id: 'apr-2',
+      eventId: 'evt-2',
+      timestamp: '2026-12-24T01:01:00.000Z',
+      ip: '2.57.122.165',
+      method: 'GET',
+      path: '/wp-login.php',
+      severity: 'HIGH',
+      reasonZh: 'Admin probe #2',
+      status: 'PENDING',
+      isTest: false
+    })
+    store.enqueueApproval({
+      id: 'apr-3',
+      eventId: 'evt-3',
+      timestamp: '2026-12-24T01:02:00.000Z',
+      ip: '2.57.122.165',
+      method: 'SSH',
+      path: '/ssh/auth',
+      severity: 'MEDIUM',
+      reasonZh: 'SSH scan #3',
+      status: 'PENDING',
+      isTest: false
+    })
+
+    // Different IP must stay separate
+    store.enqueueApproval({
+      id: 'apr-other',
+      eventId: 'evt-other',
+      timestamp: '2026-12-24T01:03:00.000Z',
+      ip: '198.51.100.99',
+      method: 'POST',
+      path: '/api/login',
+      severity: 'HIGH',
+      reasonZh: 'Other IP alert',
+      status: 'PENDING',
+      isTest: false
+    })
+
+    let state = store.loadState()
+    const pendingSameIp = state.approvals.filter((a) => a.status === 'PENDING' && a.ip === '2.57.122.165')
+    assert.equal(pendingSameIp.length, 1)
+    assert.equal(pendingSameIp[0].id, first.id)
+    assert.equal(pendingSameIp[0].mergedCount, 3)
+    assert.equal(pendingSameIp[0].severity, 'HIGH')
+    assert.ok(pendingSameIp[0].recentPaths.includes('GET /wp-login.php'))
+    assert.ok(pendingSameIp[0].recentPaths.includes('SSH /ssh/auth'))
+
+    // 2. Simulate legacy duplicate PENDING record in state.json for the same IP
+    state.approvals.push({
+      id: 'apr-legacy-dup',
+      eventId: 'evt-legacy',
+      timestamp: '2026-12-24T00:50:00.000Z',
+      ip: '2.57.122.165',
+      method: 'SSH',
+      path: '/ssh/auth',
+      severity: 'HIGH',
+      reasonZh: 'Legacy duplicate',
+      status: 'PENDING',
+      isTest: false
+    })
+    store.saveState(state)
+
+    // Resolving apr-1 once must clear BOTH apr-1 (mergedCount 3) AND apr-legacy-dup (1) => resolvedCount=4,
+    // while leaving 198.51.100.99 PENDING!
+    const res = store.resolveApproval('apr-1', 'APPROVED', 'Batch sign-off')
+    assert.equal(res.resolvedCount, 4)
+    assert.equal(res.resolvedSiblings.length, 1)
+    assert.equal(res.resolvedSiblings[0].id, 'apr-legacy-dup')
+
+    state = store.loadState()
+    assert.equal(state.approvals.filter((a) => a.status === 'PENDING' && a.ip === '2.57.122.165').length, 0)
+    assert.equal(state.approvals.filter((a) => a.status === 'PENDING' && a.ip === '198.51.100.99').length, 1)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

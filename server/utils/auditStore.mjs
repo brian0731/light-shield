@@ -302,20 +302,108 @@ export class ShieldStore {
 
   enqueueApproval(approvalRecord) {
     const state = this.loadState()
-    state.approvals.push(approvalRecord)
+    const sevRank = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 }
+    const targetIp = String(approvalRecord?.ip || '').trim()
+    const targetIsTest = Boolean(approvalRecord?.isTest)
+    const entryPath = `${approvalRecord?.method || 'GET'} ${approvalRecord?.path || '/'}`.trim()
+
+    // Merge into an existing PENDING approval for the same IP (so Node 0 only signs off once per IP)
+    const existing =
+      targetIp && approvalRecord?.status === 'PENDING'
+        ? state.approvals.find(
+            (a) =>
+              a &&
+              a.status === 'PENDING' &&
+              String(a.ip || '').trim() === targetIp &&
+              Boolean(a.isTest) === targetIsTest
+          )
+        : null
+
+    if (existing) {
+      existing.mergedCount = Math.max(1, Number(existing.mergedCount || 1)) + 1
+      existing.lastSeenAt = approvalRecord.timestamp || new Date().toISOString()
+      existing.timestamp = existing.lastSeenAt
+      const nextSev = String(approvalRecord.severity || 'LOW').toUpperCase()
+      const prevSev = String(existing.severity || 'LOW').toUpperCase()
+      if ((sevRank[nextSev] || 0) >= (sevRank[prevSev] || 0)) {
+        existing.severity = nextSev
+      }
+      if (approvalRecord.method) existing.method = approvalRecord.method
+      if (approvalRecord.path) existing.path = approvalRecord.path
+      if (approvalRecord.reasonZh) existing.reasonZh = approvalRecord.reasonZh
+      if (approvalRecord.aiAnalysis) existing.aiAnalysis = approvalRecord.aiAnalysis
+      const paths = Array.isArray(existing.recentPaths)
+        ? [...existing.recentPaths]
+        : [`${existing.method || 'GET'} ${existing.path || '/'}`.trim()]
+      if (entryPath && !paths.includes(entryPath)) {
+        paths.unshift(entryPath)
+      }
+      existing.recentPaths = paths.slice(0, 6)
+      const ids = Array.isArray(existing.mergedEventIds)
+        ? [...existing.mergedEventIds]
+        : existing.eventId
+          ? [existing.eventId]
+          : []
+      if (approvalRecord.eventId && !ids.includes(approvalRecord.eventId)) {
+        ids.push(approvalRecord.eventId)
+      }
+      existing.mergedEventIds = ids.slice(-30)
+      this.saveState(state)
+      return existing
+    }
+
+    const created = {
+      ...approvalRecord,
+      mergedCount: Math.max(1, Number(approvalRecord?.mergedCount || 1)),
+      lastSeenAt: approvalRecord?.timestamp || new Date().toISOString(),
+      recentPaths: entryPath ? [entryPath] : [],
+      mergedEventIds: approvalRecord?.eventId ? [approvalRecord.eventId] : []
+    }
+    state.approvals.push(created)
     this.saveState(state)
-    return approvalRecord
+    return created
   }
 
-  resolveApproval(id, resolution, note = '') {
+  resolveApproval(id, resolution, note = '', { resolveSameIp = true } = {}) {
     const state = this.loadState()
     const item = state.approvals.find((a) => a.id === id)
     if (!item) return null
+    const nowIso = new Date().toISOString()
     item.status = resolution // APPROVED | DISMISSED
-    item.resolvedAt = new Date().toISOString()
+    item.resolvedAt = nowIso
     item.node0Note = note
+
+    // Also resolve all legacy/duplicate PENDING approvals for the exact same IP in one shot
+    const resolvedSiblings = []
+    if (resolveSameIp && item.ip) {
+      const targetIp = String(item.ip).trim()
+      const targetIsTest = Boolean(item.isTest)
+      for (const other of state.approvals) {
+        if (
+          other &&
+          other.id !== item.id &&
+          other.status === 'PENDING' &&
+          String(other.ip || '').trim() === targetIp &&
+          Boolean(other.isTest) === targetIsTest
+        ) {
+          other.status = resolution
+          other.resolvedAt = nowIso
+          other.node0Note = note || `同 IP 合併簽核結案（主單 ${item.id}）`
+          resolvedSiblings.push(other)
+        }
+      }
+    }
+
+    const resolvedCount =
+      Math.max(1, Number(item.mergedCount || 1)) +
+      resolvedSiblings.reduce((sum, s) => sum + Math.max(1, Number(s.mergedCount || 1)), 0)
+
     this.saveState(state)
-    return item
+    return {
+      ...item,
+      resolvedCount,
+      resolvedSiblings
+    }
   }
 
   _lastAuditHash() {

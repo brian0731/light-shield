@@ -1383,17 +1383,19 @@ async function handleApproval(id: string, decision: 'APPROVE' | 'DISMISS') {
   try {
     const minutes = approveMinutes.value || overview.value?.defaultTempBlockMinutes || 30
     const isPermanent = minutes === -1
-    await $fetch(`/api/approvals/${id}`, {
+    const res: any = await $fetch(`/api/approvals/${id}`, {
       method: 'POST',
       body:
         decision === 'APPROVE'
           ? { decision, minutes, permanent: isPermanent }
           : { decision }
     })
+    const cleared = Number(res?.resolvedCount || 1)
+    const batchNote = cleared > 1 ? `（同 IP 共合併結案 ${cleared} 筆）` : ''
     message.value =
       decision === 'APPROVE'
-        ? `已由 0 號節點核准${isPermanent ? '永久封鎖' : `暫封（${formatDurationLabel(minutes)}）`}並寫入審計日誌。`
-        : '已標記為誤報並寫入審計日誌。'
+        ? `已由 0 號節點核准${isPermanent ? '永久封鎖' : `暫封（${formatDurationLabel(minutes)}）`}${batchNote}並寫入審計日誌。`
+        : `已標記為誤報${batchNote}並寫入審計日誌。`
     await refreshAll()
   } catch (err: any) {
     errorMessage.value = err?.data?.statusMessage || err?.message || '審核操作失敗'
@@ -1517,6 +1519,43 @@ function downloadMarkdown(kind: 'defense' | 'protocol') {
 
 const pendingApprovals = computed(() =>
   (overview.value?.approvals || []).filter((a: any) => a.status === 'PENDING')
+)
+
+// Group all PENDING approvals by IP (+ PROD/TEST) so Node 0 only needs to sign off ONCE per IP
+const groupedPendingApprovals = computed(() => {
+  const sevRank: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 }
+  const map = new Map<string, any>()
+  for (const a of pendingApprovals.value) {
+    const key = `${String(a.ip || '').trim()}|${Boolean(a.isTest)}`
+    const itemCount = Math.max(1, Number(a.mergedCount || 1))
+    const paths: string[] = Array.isArray(a.recentPaths) && a.recentPaths.length > 0
+      ? [...a.recentPaths]
+      : [`${a.method || 'GET'} ${a.path || '/'}`.trim()]
+
+    if (!map.has(key)) {
+      map.set(key, {
+        ...a,
+        totalCount: itemCount,
+        allPaths: [...paths]
+      })
+    } else {
+      const grp = map.get(key)
+      grp.totalCount += itemCount
+      const nextSev = String(a.severity || 'LOW').toUpperCase()
+      const prevSev = String(grp.severity || 'LOW').toUpperCase()
+      if ((sevRank[nextSev] || 0) > (sevRank[prevSev] || 0)) {
+        grp.severity = nextSev
+      }
+      for (const p of paths) {
+        if (p && !grp.allPaths.includes(p)) grp.allPaths.push(p)
+      }
+    }
+  }
+  return Array.from(map.values())
+})
+
+const pendingApprovalTotalEvents = computed(() =>
+  groupedPendingApprovals.value.reduce((sum: number, g: any) => sum + Number(g.totalCount || 1), 0)
 )
 
 const durationChoices = computed(() => {
@@ -4185,19 +4224,35 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- Node 0 Approval Queue -->
+            <!-- Node 0 Approval Queue (Grouped by IP: sign off once per IP) -->
             <div class="panel">
               <div class="panel-head">
-                <h2>待 0 號節點簽核佇列（{{ pendingApprovals.length }}）</h2>
+                <h2>
+                  待 0 號節點簽核佇列（{{
+                    groupedPendingApprovals.length === 0
+                      ? '0'
+                      : pendingApprovalTotalEvents > groupedPendingApprovals.length
+                        ? `${groupedPendingApprovals.length} 個 IP · 合併 ${pendingApprovalTotalEvents} 筆`
+                        : groupedPendingApprovals.length
+                  }}）
+                </h2>
               </div>
-              <p v-if="pendingApprovals.length === 0" class="muted small">
-                目前沒有待簽核事件。可疑事件（AI 提示注入、後台掃描、SSH 爆破）會出現在此等候人類主權裁決。
+              <p v-if="groupedPendingApprovals.length === 0" class="muted small">
+                目前沒有待簽核事件。可疑事件（AI 提示注入、後台掃描、SSH 爆破）會按來源 IP 自動合併，同一 IP 只需簽核 1 次。
               </p>
-              <div v-for="item in pendingApprovals" :key="item.id" class="approval-box">
+              <div v-for="item in groupedPendingApprovals" :key="item.id" class="approval-box">
                 <div class="row-between">
-                  <code class="mono">{{ item.ip }} · {{ item.method }} {{ item.path }}</code>
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <code class="mono">{{ item.ip }} · {{ item.method }} {{ item.path }}</code>
+                    <span v-if="item.totalCount > 1" class="mini-tag tag-cyan">
+                      同 IP 合併 {{ item.totalCount }} 筆（簽 1 次全結案）
+                    </span>
+                  </div>
                   <span class="mini-tag tag-amber">{{ item.severity }}</span>
                 </div>
+                <p v-if="item.allPaths && item.allPaths.length > 1" class="muted small" style="margin: 4px 0 2px;">
+                  涉及路徑：{{ item.allPaths.slice(0, 4).join(' · ') }}{{ item.allPaths.length > 4 ? ` 等 ${item.allPaths.length} 條` : '' }}
+                </p>
                 <p class="small pre-line">{{ item.aiAnalysis?.aiSummaryZh || item.reasonZh }}</p>
                 <div class="row-actions" style="align-items: center;">
                   <select v-model.number="approveMinutes" class="input compact-select">
@@ -4206,10 +4261,10 @@ onUnmounted(() => {
                     </option>
                   </select>
                   <button class="btn-ember nowrap-btn" :disabled="busy" @click="handleApproval(item.id, 'APPROVE')">
-                    {{ approveMinutes === -1 ? '核准永久封鎖' : `核准暫封` }}
+                    {{ approveMinutes === -1 ? '核准永久封鎖' : `核准暫封` }}{{ item.totalCount > 1 ? `（結案 ${item.totalCount} 筆）` : '' }}
                   </button>
                   <button class="btn-outline nowrap-btn" :disabled="busy" @click="handleApproval(item.id, 'DISMISS')">
-                    忽略誤報
+                    忽略誤報{{ item.totalCount > 1 ? `（結案 ${item.totalCount} 筆）` : '' }}
                   </button>
                 </div>
               </div>
@@ -7142,6 +7197,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 .tag-red { background: rgba(229, 57, 80, 0.2); color: #ff8c9b; border: 1px solid rgba(229, 57, 80, 0.45); }
 .tag-amber { background: rgba(245, 166, 35, 0.16); color: #ffd07a; border: 1px solid rgba(245, 166, 35, 0.4); }
+.tag-cyan { background: rgba(0, 229, 255, 0.14); color: #67e8f9; border: 1px solid rgba(0, 229, 255, 0.42); }
 .tag-green { background: rgba(45, 212, 126, 0.16); color: #7ef0b5; border: 1px solid rgba(45, 212, 126, 0.4); }
 .tag-muted { background: rgba(255, 255, 255, 0.06); color: var(--muted); border: 1px solid var(--border); }
 

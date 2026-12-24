@@ -21,10 +21,14 @@ export default defineEventHandler(async (event) => {
   const geoCache = getGeoCache()
 
   const resolution = decision === 'APPROVE' ? 'APPROVED' : 'DISMISSED'
-  const item = store.resolveApproval(id, resolution, note)
-  if (!item) {
+  const resolved = store.resolveApproval(id, resolution, note, { resolveSameIp: true })
+  if (!resolved) {
     throw createError({ statusCode: 404, statusMessage: 'Approval item not found' })
   }
+  const resolvedSiblings = Array.isArray(resolved.resolvedSiblings) ? resolved.resolvedSiblings : []
+  const resolvedCount = Math.max(1, Number(resolved.resolvedCount || 1))
+  const item = resolved
+  const mergedAuditSuffix = resolvedCount > 1 ? `（同 IP 合併一次簽核共 ${resolvedCount} 筆）` : ''
 
   let blockInfo = null
   let auditEntry = null
@@ -72,11 +76,11 @@ export default defineEventHandler(async (event) => {
         ruleId: 'node0_approved_block',
         tool: 'node0-dashboard',
         action: isPermanent
-          ? `Permanent-block ${item.ip}`
-          : `Temp-block ${item.ip} for ${blockInfo.durationMinutes}m`,
+          ? `Permanent-block ${item.ip}${mergedAuditSuffix}`
+          : `Temp-block ${item.ip} for ${blockInfo.durationMinutes}m${mergedAuditSuffix}`,
         outcome: isPermanent ? 'PERMANENT_BLOCK_BY_NODE0' : 'BLOCKED_BY_NODE0',
         node0Approved: true,
-        note
+        note: note || mergedAuditSuffix
       })
     }
   } else {
@@ -85,19 +89,20 @@ export default defineEventHandler(async (event) => {
       risk: item.severity,
       ruleId: 'node0_dismissed_fp',
       tool: 'node0-dashboard',
-      action: `Dismiss alert ${item.id} (${item.ip})`,
+      action: `Dismiss alert ${item.id} (${item.ip})${mergedAuditSuffix}`,
       outcome: 'DISMISSED_FALSE_POSITIVE',
       node0Approved: false,
-      note
+      note: note || mergedAuditSuffix
     })
   }
 
   const cachedGeo = geoCache.getCached(item.ip)
   await Promise.all([
     persistApprovalToDb(item),
+    ...resolvedSiblings.map((sib: any) => persistApprovalToDb(sib)),
     blockInfo ? persistBlockToDb(blockInfo, cachedGeo?.label || '') : Promise.resolve(),
     auditEntry ? persistAuditToDb(auditEntry) : Promise.resolve()
   ]).catch(() => {})
 
-  return { item, blockInfo }
+  return { item, blockInfo, resolvedCount }
 })
