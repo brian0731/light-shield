@@ -210,6 +210,10 @@ function buildMonitorTelemetry(
       highestSeverity: string
       hasProd: boolean
       isTestOnly: boolean
+      latestAiAnalysis: any
+      aiCalls: number
+      cachedCalls: number
+      localCalls: number
     }
   > = {}
 
@@ -259,12 +263,23 @@ function buildMonitorTelemetry(
           latestCategory: cat,
           highestSeverity: sev,
           hasProd: !isTest,
-          isTestOnly: isTest
+          isTestOnly: isTest,
+          latestAiAnalysis: ev.aiAnalysis || null,
+          aiCalls: 0,
+          cachedCalls: 0,
+          localCalls: 0
         }
       }
       const entry = ipMap[ip]
       entry.count++
       if (ev.hybridAction === 'AUTO_TEMP_BLOCK') entry.blockedCount++
+      if ((provider === 'dify-workflow' || provider === 'dify-chat') && ev.aiAnalysis?.connected) {
+        entry.aiCalls++
+      } else if (provider === 'dify-cached-reuse') {
+        entry.cachedCalls++
+      } else {
+        entry.localCalls++
+      }
       if (!isTest) {
         entry.hasProd = true
         entry.isTestOnly = false
@@ -273,6 +288,7 @@ function buildMonitorTelemetry(
         entry.lastSeen = ev.timestamp || ''
         entry.latestPath = `${ev.method || 'GET'} ${ev.path || '/'}`
         entry.latestCategory = cat
+        if (ev.aiAnalysis) entry.latestAiAnalysis = ev.aiAnalysis
       }
       if ((SEVERITY_RANK[sev] || 0) > (SEVERITY_RANK[entry.highestSeverity] || 0)) {
         entry.highestSeverity = sev

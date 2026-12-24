@@ -46,14 +46,15 @@ const pulseWindowOptions = [
   { key: '365d' as const, label: '1 年', title: '近 1 年 (12個月)' }
 ]
 const activeBlockFilter = ref<'all' | 'manual' | 'permanent'>('all')
-const liveFeedEngineFilter = ref<'all' | 'ai' | 'local'>('all')
+const liveFeedEngineFilter = ref<'all' | 'ai' | 'local' | 'cached'>('all')
+const traceAttackerFilter = ref<'all' | 'ai' | 'local' | 'cached'>('all')
 
 function getAiEngineMeta(aiAnalysis: any) {
   const provider = String(aiAnalysis?.provider || '')
   if ((provider === 'dify-workflow' || provider === 'dify-chat') && aiAnalysis?.connected) {
     return {
       kind: 'ai' as const,
-      badge: '🤖 AI 介入',
+      badge: '🤖 AI',
       tagClass: 'tag-cyan',
       prefix: 'AI',
       detailLabel: `🤖 Dify AI 介入（${provider}）`
@@ -62,24 +63,24 @@ function getAiEngineMeta(aiAnalysis: any) {
   if (provider === 'dify-cached-reuse') {
     return {
       kind: 'cached' as const,
-      badge: '♻️ AI 快取 $0',
-      tagClass: 'tag-cyan',
+      badge: '♻️ AI快取',
+      tagClass: 'tag-violet',
       prefix: 'AI快取',
-      detailLabel: '♻️ 複用同 IP AI 研判快取（$0 Token）'
+      detailLabel: '♻️ AI快取 · 複用同 IP 研判（$0 Token）'
     }
   }
   if (provider === 'skipped-clean-traffic') {
     return {
       kind: 'local' as const,
-      badge: '✓ 本機放行 $0',
+      badge: '⚡ 本機',
       tagClass: 'tag-green',
       prefix: '本機',
-      detailLabel: '✓ 本機第 1 層直接放行（未呼叫 AI）'
+      detailLabel: '⚡ 本機第 1 層直接放行（未呼叫 AI）'
     }
   }
   return {
     kind: 'local' as const,
-    badge: '⚡ 本機處理 $0',
+    badge: '⚡ 本機',
     tagClass: 'tag-green',
     prefix: '本機',
     detailLabel: `⚡ 本機規則／5D 引擎直判（未消耗 AI Token · ${provider || 'layer-1'}）`
@@ -1684,13 +1685,27 @@ const complianceScore = computed(() => Number(overview.value?.complianceScore ??
 const filteredLiveFeed = computed(() => {
   const list = monitorData.value.liveFeed || []
   if (liveFeedEngineFilter.value === 'ai') {
-    return list.filter((ev: any) => {
-      const k = getAiEngineMeta(ev.aiAnalysis).kind
-      return k === 'ai' || k === 'cached'
-    })
+    return list.filter((ev: any) => getAiEngineMeta(ev.aiAnalysis).kind === 'ai')
+  }
+  if (liveFeedEngineFilter.value === 'cached') {
+    return list.filter((ev: any) => getAiEngineMeta(ev.aiAnalysis).kind === 'cached')
   }
   if (liveFeedEngineFilter.value === 'local') {
     return list.filter((ev: any) => getAiEngineMeta(ev.aiAnalysis).kind === 'local')
+  }
+  return list
+})
+
+const filteredTopAttackers = computed(() => {
+  const list = monitorData.value.topAttackers || []
+  if (traceAttackerFilter.value === 'ai') {
+    return list.filter((att: any) => Number(att.aiCalls || 0) > 0)
+  }
+  if (traceAttackerFilter.value === 'cached') {
+    return list.filter((att: any) => Number(att.cachedCalls || 0) > 0)
+  }
+  if (traceAttackerFilter.value === 'local') {
+    return list.filter((att: any) => Number(att.localCalls || 0) > 0)
   }
   return list
 })
@@ -3540,13 +3555,14 @@ onUnmounted(() => {
               <div class="panel-head">
                 <div>
                   <h2>實時追蹤 · AI / 本機分流</h2>
-                  <p class="muted small">清楚標示「🤖 AI 介入」與「⚡ 本機處理 $0」，點擊查看完整研判</p>
+                  <p class="muted small">清楚標示「🤖 AI」、「⚡ 本機」、「♻️ AI快取」，點擊查看完整研判</p>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                   <div class="seg-group" role="group" aria-label="引擎篩選">
                     <button class="seg-btn" :class="{ active: liveFeedEngineFilter === 'all' }" @click="liveFeedEngineFilter = 'all'">全部</button>
                     <button class="seg-btn" :class="{ active: liveFeedEngineFilter === 'ai' }" @click="liveFeedEngineFilter = 'ai'">🤖 AI</button>
                     <button class="seg-btn" :class="{ active: liveFeedEngineFilter === 'local' }" @click="liveFeedEngineFilter = 'local'">⚡ 本機</button>
+                    <button class="seg-btn" :class="{ active: liveFeedEngineFilter === 'cached' }" @click="liveFeedEngineFilter = 'cached'">♻️ AI快取</button>
                   </div>
                   <button class="ghost-sm" @click="switchView('ai-trace')">完整追蹤 ↗</button>
                 </div>
@@ -4008,20 +4024,31 @@ onUnmounted(() => {
                 <div class="kicker-ember">AI LIVE TRACKER · 高危來源與 Dify AI 實時追蹤</div>
                 <h2>即時攻擊來源一鍵處置（1 小時 / 永久封鎖）</h2>
               </div>
-              <span class="chip-dark">
-                AI 引擎：{{ overview.dify.configured ? `Dify (${overview.dify.mode})` : '本機規則降級模式' }}
-              </span>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <div class="seg-group" role="group" aria-label="攻擊來源引擎篩選">
+                  <button class="seg-btn" :class="{ active: traceAttackerFilter === 'all' }" @click="traceAttackerFilter = 'all'">全部</button>
+                  <button class="seg-btn" :class="{ active: traceAttackerFilter === 'ai' }" @click="traceAttackerFilter = 'ai'">🤖 AI</button>
+                  <button class="seg-btn" :class="{ active: traceAttackerFilter === 'local' }" @click="traceAttackerFilter = 'local'">⚡ 本機</button>
+                  <button class="seg-btn" :class="{ active: traceAttackerFilter === 'cached' }" @click="traceAttackerFilter = 'cached'">♻️ AI快取</button>
+                </div>
+                <span class="chip-dark">
+                  AI 引擎：{{ overview.dify.configured ? `Dify (${overview.dify.mode})` : '本機規則降級模式' }}
+                </span>
+              </div>
             </div>
 
-            <p v-if="monitorData.topAttackers.length === 0" class="muted small">
-              目前檢視範圍內尚無高危攻擊來源 IP。
+            <p v-if="filteredTopAttackers.length === 0" class="muted small">
+              目前篩選範圍內尚無高危攻擊來源 IP。
             </p>
             <div v-else class="list-rows">
-              <div v-for="att in monitorData.topAttackers" :key="att.ip" class="list-row">
+              <div v-for="att in filteredTopAttackers" :key="att.ip" class="list-row">
                 <div class="row-main">
                   <div class="row-badges">
                     <strong class="mono ip-bright">{{ att.ip }}</strong>
                     <span class="chip-dark">{{ att.geoLabel }}</span>
+                    <span v-if="att.aiCalls > 0" class="mini-tag tag-cyan">🤖 AI{{ att.aiCalls > 1 ? ` ×${att.aiCalls}` : '' }}</span>
+                    <span v-if="att.localCalls > 0" class="mini-tag tag-green">⚡ 本機{{ att.localCalls > 1 ? ` ×${att.localCalls}` : '' }}</span>
+                    <span v-if="att.cachedCalls > 0" class="mini-tag tag-violet">♻️ AI快取{{ att.cachedCalls > 1 ? ` ×${att.cachedCalls}` : '' }}</span>
                     <span class="mini-tag" :class="att.highestSeverity === 'CRITICAL' ? 'tag-red' : 'tag-amber'">
                       {{ att.highestSeverity }} · {{ att.count }} 次
                     </span>
@@ -7280,6 +7307,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .tag-red { background: rgba(229, 57, 80, 0.2); color: #ff8c9b; border: 1px solid rgba(229, 57, 80, 0.45); }
 .tag-amber { background: rgba(245, 166, 35, 0.16); color: #ffd07a; border: 1px solid rgba(245, 166, 35, 0.4); }
 .tag-cyan { background: rgba(0, 229, 255, 0.14); color: #67e8f9; border: 1px solid rgba(0, 229, 255, 0.42); }
+.tag-violet { background: rgba(167, 139, 250, 0.16); color: #d8b4fe; border: 1px solid rgba(167, 139, 250, 0.45); }
 .tag-green { background: rgba(45, 212, 126, 0.16); color: #7ef0b5; border: 1px solid rgba(45, 212, 126, 0.4); }
 .tag-muted { background: rgba(255, 255, 255, 0.06); color: var(--muted); border: 1px solid var(--border); }
 
