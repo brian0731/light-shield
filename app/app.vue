@@ -46,6 +46,45 @@ const pulseWindowOptions = [
   { key: '365d' as const, label: '1 年', title: '近 1 年 (12個月)' }
 ]
 const activeBlockFilter = ref<'all' | 'manual' | 'permanent'>('all')
+const liveFeedEngineFilter = ref<'all' | 'ai' | 'local'>('all')
+
+function getAiEngineMeta(aiAnalysis: any) {
+  const provider = String(aiAnalysis?.provider || '')
+  if ((provider === 'dify-workflow' || provider === 'dify-chat') && aiAnalysis?.connected) {
+    return {
+      kind: 'ai' as const,
+      badge: '🤖 AI 介入',
+      tagClass: 'tag-cyan',
+      prefix: 'AI',
+      detailLabel: `🤖 Dify AI 介入（${provider}）`
+    }
+  }
+  if (provider === 'dify-cached-reuse') {
+    return {
+      kind: 'cached' as const,
+      badge: '♻️ AI 快取 $0',
+      tagClass: 'tag-cyan',
+      prefix: 'AI快取',
+      detailLabel: '♻️ 複用同 IP AI 研判快取（$0 Token）'
+    }
+  }
+  if (provider === 'skipped-clean-traffic') {
+    return {
+      kind: 'local' as const,
+      badge: '✓ 本機放行 $0',
+      tagClass: 'tag-green',
+      prefix: '本機',
+      detailLabel: '✓ 本機第 1 層直接放行（未呼叫 AI）'
+    }
+  }
+  return {
+    kind: 'local' as const,
+    badge: '⚡ 本機處理 $0',
+    tagClass: 'tag-green',
+    prefix: '本機',
+    detailLabel: `⚡ 本機規則／5D 引擎直判（未消耗 AI Token · ${provider || 'layer-1'}）`
+  }
+}
 const autoRefresh = ref(true)
 const showQuickBlockModal = ref(false)
 const selectedTraceEvent = ref<any>(null)
@@ -1594,6 +1633,9 @@ const monitorData = computed(() => {
       peakHourCount: 0,
       aiAnalyzedCount: 0,
       aiDifyCount: 0,
+      aiCachedCount: 0,
+      localHandledCount: 0,
+      aiSavedPct: 0,
       severityCounts: { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 },
       timeline: [],
       timelines: {},
@@ -1639,6 +1681,20 @@ const blockCoveragePct = computed(() => {
 const complianceScore = computed(() => Number(overview.value?.complianceScore ?? 0))
 
 // Top KPI 4: Mini pulse waveform bars
+const filteredLiveFeed = computed(() => {
+  const list = monitorData.value.liveFeed || []
+  if (liveFeedEngineFilter.value === 'ai') {
+    return list.filter((ev: any) => {
+      const k = getAiEngineMeta(ev.aiAnalysis).kind
+      return k === 'ai' || k === 'cached'
+    })
+  }
+  if (liveFeedEngineFilter.value === 'local') {
+    return list.filter((ev: any) => getAiEngineMeta(ev.aiAnalysis).kind === 'local')
+  }
+  return list
+})
+
 const aiPulseBars = computed(() => {
   const tl = (monitorData.value.timeline || []).slice(-14)
   const maxV = Math.max(1, ...tl.map((b: any) => b.total || 0))
@@ -3161,16 +3217,26 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- KPI 4: AI Live Tracking + amber waveform -->
+            <!-- KPI 4: AI Live Tracking + Local-First Savings Split -->
             <div class="kpi-box">
               <div class="kpi-head">
-                <span>AI 實時追蹤分析</span>
-                <span class="delta delta-amber">{{ overview.dify.configured ? 'Dify LIVE' : 'LOCAL' }}</span>
+                <span>防禦研判（AI / 本機）</span>
+                <span class="delta" :class="monitorData.aiSavedPct > 0 ? 'delta-green' : 'delta-amber'">
+                  {{
+                    overview.dify.configured
+                      ? monitorData.aiSavedPct > 0
+                        ? `省 AI ${monitorData.aiSavedPct}%`
+                        : 'Dify LIVE'
+                      : 'LOCAL $0'
+                  }}
+                </span>
               </div>
               <div class="kpi-body">
                 <div>
                   <strong class="kpi-val">{{ monitorData.aiAnalyzedCount }}</strong>
-                  <div class="kpi-sub">Dify 連線研判 {{ monitorData.aiDifyCount }} 次</div>
+                  <div class="kpi-sub">
+                    🤖 AI {{ monitorData.aiDifyCount }} · ⚡ 本機 {{ monitorData.localHandledCount }}<template v-if="monitorData.aiCachedCount > 0"> · ♻️ {{ monitorData.aiCachedCount }}</template>
+                  </div>
                 </div>
                 <div class="wave-bars" aria-hidden="true">
                   <span
@@ -3469,22 +3535,29 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- RIGHT: AI 實時追蹤 Live Activity Feed -->
+            <!-- RIGHT: AI + Local Engine Live Activity Feed -->
             <div class="panel activity-panel">
               <div class="panel-head">
                 <div>
-                  <h2>AI 實時追蹤 · Live Activity</h2>
-                  <p class="muted small">點擊任意事件查看 Dify AI 完整研判與一鍵封鎖</p>
+                  <h2>實時追蹤 · AI / 本機分流</h2>
+                  <p class="muted small">清楚標示「🤖 AI 介入」與「⚡ 本機處理 $0」，點擊查看完整研判</p>
                 </div>
-                <button class="ghost-sm" @click="switchView('ai-trace')">完整追蹤 ↗</button>
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                  <div class="seg-group" role="group" aria-label="引擎篩選">
+                    <button class="seg-btn" :class="{ active: liveFeedEngineFilter === 'all' }" @click="liveFeedEngineFilter = 'all'">全部</button>
+                    <button class="seg-btn" :class="{ active: liveFeedEngineFilter === 'ai' }" @click="liveFeedEngineFilter = 'ai'">🤖 AI</button>
+                    <button class="seg-btn" :class="{ active: liveFeedEngineFilter === 'local' }" @click="liveFeedEngineFilter = 'local'">⚡ 本機</button>
+                  </div>
+                  <button class="ghost-sm" @click="switchView('ai-trace')">完整追蹤 ↗</button>
+                </div>
               </div>
 
               <div class="activity-list">
-                <p v-if="monitorData.liveFeed.length === 0" class="muted small">
-                  目前檢視範圍內尚無實時事件。
+                <p v-if="filteredLiveFeed.length === 0" class="muted small">
+                  目前篩選範圍內尚無實時事件。
                 </p>
                 <div
-                  v-for="ev in monitorData.liveFeed.slice(0, 11)"
+                  v-for="ev in filteredLiveFeed.slice(0, 11)"
                   :key="ev.id"
                   class="activity-item"
                   :class="{ selected: selectedTraceEvent?.id === ev.id }"
@@ -3496,6 +3569,9 @@ onUnmounted(() => {
                   <div class="act-content">
                     <div class="act-title-row">
                       <strong class="act-title">{{ ev.category }}</strong>
+                      <span class="mini-tag" :class="getAiEngineMeta(ev.aiAnalysis).tagClass">
+                        {{ getAiEngineMeta(ev.aiAnalysis).badge }}
+                      </span>
                       <span
                         v-if="ev.manifold5d && ev.manifold5d.totalScore > 0"
                         class="mini-tag mono"
@@ -3514,7 +3590,7 @@ onUnmounted(() => {
                       <span> · {{ formatRelativeTime(ev.timestamp) }}</span>
                     </div>
                     <div v-if="ev.aiAnalysis?.aiSummaryZh" class="act-ai-snippet">
-                      AI：{{ ev.aiAnalysis.aiSummaryZh }}
+                      {{ getAiEngineMeta(ev.aiAnalysis).prefix }}：{{ ev.aiAnalysis.aiSummaryZh }}
                     </div>
                   </div>
                   <span class="act-arrow">↗</span>
@@ -3581,7 +3657,10 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="trace-col">
-                <div class="trace-label">Dify AI 威脅研判（{{ selectedTraceEvent.aiAnalysis?.provider || 'layer-1' }}）</div>
+                <div class="trace-label">{{ getAiEngineMeta(selectedTraceEvent.aiAnalysis).detailLabel }}</div>
+                <p v-if="selectedTraceEvent.aiAnalysis?.noteZh" class="small muted" style="margin-bottom: 4px;">
+                  {{ selectedTraceEvent.aiAnalysis.noteZh }}
+                </p>
                 <p class="small pre-line">{{ selectedTraceEvent.aiAnalysis?.aiSummaryZh || selectedTraceEvent.reasonZh }}</p>
                 <p v-if="selectedTraceEvent.aiAnalysis?.remediationZh" class="small muted">
                   <strong>建議修補：</strong>{{ selectedTraceEvent.aiAnalysis.remediationZh }}
@@ -4244,6 +4323,9 @@ onUnmounted(() => {
                 <div class="row-between">
                   <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                     <code class="mono">{{ item.ip }} · {{ item.method }} {{ item.path }}</code>
+                    <span class="mini-tag" :class="getAiEngineMeta(item.aiAnalysis).tagClass">
+                      {{ getAiEngineMeta(item.aiAnalysis).badge }}
+                    </span>
                     <span v-if="item.totalCount > 1" class="mini-tag tag-cyan">
                       同 IP 合併 {{ item.totalCount }} 筆（簽 1 次全結案）
                     </span>

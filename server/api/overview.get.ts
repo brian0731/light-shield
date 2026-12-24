@@ -215,6 +215,8 @@ function buildMonitorTelemetry(
 
   let aiAnalyzedCount = 0
   let aiDifyCount = 0
+  let aiCachedCount = 0
+  let localHandledCount = 0
 
   for (const ev of events) {
     const isTest = Boolean(ev.isTest)
@@ -224,10 +226,15 @@ function buildMonitorTelemetry(
       severityCounts[sev as keyof typeof severityCounts]++
     }
 
-    if (ev.aiAnalysis?.provider && ev.aiAnalysis.provider !== 'skipped-clean-traffic') {
+    const provider = String(ev.aiAnalysis?.provider || '')
+    if (provider && provider !== 'skipped-clean-traffic') {
       aiAnalyzedCount++
-      if (String(ev.aiAnalysis.provider).startsWith('dify-') && ev.aiAnalysis.connected) {
+      if ((provider === 'dify-workflow' || provider === 'dify-chat') && ev.aiAnalysis?.connected) {
         aiDifyCount++
+      } else if (provider === 'dify-cached-reuse') {
+        aiCachedCount++
+      } else {
+        localHandledCount++
       }
     }
 
@@ -377,11 +384,17 @@ function buildMonitorTelemetry(
       : null
   }
 
+  const aiSavedPct =
+    aiAnalyzedCount > 0 ? Math.round(((aiAnalyzedCount - aiDifyCount) / aiAnalyzedCount) * 100) : 0
+
   return {
     totalThreats,
     peakHourCount,
     aiAnalyzedCount,
     aiDifyCount,
+    aiCachedCount,
+    localHandledCount,
+    aiSavedPct,
     severityCounts,
     timeline: buckets,
     timelines,
