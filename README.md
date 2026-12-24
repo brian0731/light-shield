@@ -11,7 +11,7 @@
 [![Nuxt 4](https://img.shields.io/badge/Nuxt_4.7-00DC82?style=for-the-badge&logo=nuxtdotjs&logoColor=white)](#)
 [![Prisma MySQL](https://img.shields.io/badge/MySQL_+_Prisma-2D3748?style=for-the-badge&logo=prisma&logoColor=white)](#)
 [![Dify AI](https://img.shields.io/badge/Dify_AI-00E5FF?style=for-the-badge)](#)
-[![Tests](https://img.shields.io/badge/Core_Tests-20%2F20_Passing-2DD47E?style=for-the-badge)](#)
+[![Tests](https://img.shields.io/badge/Core_Tests-22%2F22_Passing-2DD47E?style=for-the-badge)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F5C451?style=for-the-badge)](LICENSE)
 
 🎬 **官方宣傳片（YouTube）**：[https://youtu.be/TV4GiTP1v_w](https://youtu.be/TV4GiTP1v_w)  
@@ -33,14 +33,14 @@
 | **E** | **Entry · 第 1 毫秒 AI 虛擬補丁護盾** | 針對未及時升級補丁的 0-day / N-day 漏洞，由 AI 生成結構化規則經**白名單安全編譯器**（防 Nginx 注入與 ReDoS）自動輸出 **Node.js / PHP 雙分流檔**，60 秒上線入口 `403` 攔截（暴露視窗縮短 **+95%**）。 |
 | **G** | **Guarded · 熱力學誤殺熔斷安全閥** | 新上線虛擬補丁自動接受 24 小時滾動監看；若 5 分鐘內誤攔 >25 獨立 IP 或 >40% 流量（且 ≥5 獨立 IP 防單一攻擊者惡意刷觸發），**秒級自動跳掣為 `TRIPPED` 撤除規則恢復 `200 OK`**（止血提速 **+98%**）。 |
 | **I** | **Intel · 主機多版本指紋 × 官方 NVD 2.0 漏洞庫** | 一鍵唯讀偵測伺服器 Node.js、aaPanel 多版本 PHP、MySQL、Nginx 真實版本號，與近 365 天 2,100+ 筆官方 NIST NVD 2.0 漏洞庫（含 PHP2Shell）交叉比對，3 秒高亮置頂 `⚠️ 影響本機目前版本`（降噪 **+92%**）。 |
-| **S** | **Sovereign · AI 五軸行為評分 × Dify LLM 灰區複判** | D1 語法熵 / D2 錯誤拓樸 / D3 時序脈衝 / D4 跨生態系 / D5 MySQL 30 天累犯記憶三段分流：`0–39` 正常客零 Token 放行（**省 80% AI 算力**）、`40–69` 灰區送 Dify LLM 複判、`70+` 自動永久封鎖（變種檢出 **+64%**）。 |
+| **S** | **Sovereign · 本地優先省錢防護閥 × AI 五軸行為評分 × Dify LLM 複判** | 本地 1 毫秒免費先攔：正常流量（`0–39`）、已封鎖 IP 重複敲門與明確惡意（`AUTO_TEMP_BLOCK` / `70+`）全部 **\$0 Token 本機處理**；僅全新灰區（`40–69`）或疑似入侵才叫 Dify AI（附同 IP **60 分鐘快取冷卻**，節省 **~90% AI 算力費用**，變種檢出 **+64%**）。 |
 
 ---
 
 ## 二、最新版本完整功能一覽（Phase 0 ～ Phase 5 全數上線）
 
 ### 1. 實時戰情 HUD、全球光盾地圖與粵語語音戰報
-- **60fps 全球光盾態勢地圖**：單一世界視窗鎖定（不會無限左右拖曳重覆地球），支援 Google Maps 暗黑風格與離線光盾引擎自動切換，即時呈現 GeoIP 熱點與飛彈攔截動畫。
+- **60fps 全球光盾態勢地圖（支援 1 天 / 7 天 / 全部切換）**：單一世界視窗鎖定（不無限左右重覆地球），預設只顯示 **近 1 天 (24H)** 熱點避免久了太擠，可一鍵即時切換 **7 天（1 星期）** 或 **全部**（瀏覽器記住選擇），同步聯動 Google Maps 暗黑地圖、離線光盾地圖與 Top 攻擊來源地區。
 - **8 段攻擊脈衝趨勢波形**：支援 **10 分鐘 / 30 分鐘 / 1 小時 / 6 小時 / 1 天 / 1 個月 / 6 個月 / 1 年** 自由切換。
 - **靜默全自動防禦 ＋ 多格分割紅色入侵警報**：一般掃描自動永久封鎖並掛上補丁不打擾運維；僅偵測疑似成功入侵時觸發多格分割紅色警報，循環以 **英文＋香港廣東話** 語音指引「先封 IP → 再開補丁」。
 - **每 5 分鐘香港廣東話語音戰報**：頂部一鍵開關，自動將國家／城市轉為中文，播報最新攻擊來源、受攻網域位置與攻擊類型；倒數計時持久化於瀏覽器 `localStorage`，重整頁面不歸零。
@@ -79,7 +79,8 @@
 
 ### 6. 全站精準封鎖名單、0 號節點 AI 簽核佇列與每日雙報告
 - **多時長手動精準封鎖**：支援 `1H / 6H / 24H / 7D / ♾️ 永久封鎖`、一鍵解封與**解封後一鍵再封鎖**。
-- **0 號節點 AI 簽核佇列**：每筆灰區可疑事件附 Dify AI 白話根因與修補處方，2 秒決定核准暫封或忽略誤報。
+- **0 號節點 AI 簽核佇列（同 IP 自動合併 · 只簽 1 次全結案）**：同一來源 IP 的多筆待簽核自動合併為 1 張卡片（顯示合併次數與涉及路徑），按下核准或忽略誤報 **點 1 次即批次結案該 IP 全部待簽核**，並附上 Dify AI 白話根因與修補處方。
+- **本地優先 AI 防燒錢引擎（可安心每 1 分鐘掃描）**：本地硬規則與 5D 引擎先行處理明確攻擊與已封鎖 IP（\$0 Token），同 IP 60 分鐘內複用前次 AI 研判快取，只對全新灰區或疑似成功入侵呼叫 Dify AI，大幅省下 ~90%+ API 費用。
 - **每日 00:01 自動雙報告 ＋ SHA-256 防竄改審計鏈**：自動按日期歸檔 `defense-YYYY-MM-DD.md` 與 `light-protocol-YYYY-MM-DD.md`，嚴格區分 `PROD` 真實流量與 `[TEST]` 演練。
 
 <details>
@@ -107,7 +108,7 @@ cp .env.example .env
 # 3. 安裝依賴
 npm install
 
-# 4. 執行 20 項核心防禦與安全邊界單元測試
+# 4. 執行 22 項核心防禦與安全邊界單元測試
 npm test
 
 # 5. 若有設定 MySQL DATABASE_URL，同步資料表結構
@@ -155,10 +156,15 @@ DASHBOARD_ALLOWLIST_ONLY=true
 # Cron 排程密鑰（請改成隨機長字串）
 CRON_SECRET=replace-with-your-long-random-secret
 
-# Dify AI（留空自動降級本機規則引擎）
+# Dify AI（推薦 workflow 無狀態模式；留空自動降級本機規則引擎）
 DIFY_API_URL=https://your-dify-domain.com/v1
 DIFY_API_KEY=app-xxxxxxxx
-DIFY_MODE=chat
+DIFY_MODE=workflow
+
+# 本地優先 AI 省錢防護閥（true = 明確攻擊/已封 IP 零 Token 本機直封，僅灰區或入侵叫 AI）
+AI_GREY_ZONE_ONLY=true
+# 同一 IP 重複觸發灰區時的 Dify AI 快取冷卻分鐘數（預設 60 分鐘，避免重複燒錢）
+AI_COOLDOWN_MINUTES=60
 
 # MySQL + Prisma（建議於 aaPanel 建立獨立 lightshield 資料庫）
 DATABASE_URL="mysql://lightshield:YOUR_PASSWORD@127.0.0.1:3306/lightshield?timezone=Asia/Hong_Kong"
@@ -178,7 +184,7 @@ npm run build
 mkdir -p data
 chown -R www:www /www/wwwroot/node/light-shield/data
 
-# 跑一次完整 20 項核心自動化測試確認環境健康
+# 跑一次完整 22 項核心自動化測試確認環境健康
 npm test
 ```
 
@@ -308,7 +314,7 @@ curl -skI --resolve your-domain.com:443:127.0.0.1 \
 
 | 排程週期 | 任務名稱 | 執行指令 |
 | :--- | :--- | :--- |
-| **每 1～5 分鐘** | `LightShield 日誌追蹤與 Nginx 同步` | `export SHIELD_URL="http://127.0.0.1:3030"`<br>`node /www/wwwroot/node/light-shield/deploy/aapanel-log-collector.mjs`<br>`bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-nginx-blocks.sh` |
+| **每 1 分鐘**（推薦，本地 Check 零 AI 成本） | `LightShield 日誌追蹤與 Nginx 同步` | `export SHIELD_URL="http://127.0.0.1:3030"`<br>`node /www/wwwroot/node/light-shield/deploy/aapanel-log-collector.mjs`<br>`bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-nginx-blocks.sh` |
 | **每天 `00:01`** | `LightShield 每日雙報告歸檔` | `bash /www/wwwroot/node/light-shield/deploy/aapanel-daily-report.sh` |
 | **每天 `03:30`** | `LightShield 官方 NVD 漏洞庫同步` | `bash /www/wwwroot/node/light-shield/deploy/aapanel-sync-cve-intel.sh` |
 | **每天 `03:45`** | `LightShield 主機多版本指紋健檢` | `bash /www/wwwroot/node/light-shield/deploy/aapanel-host-fingerprint.sh` |
