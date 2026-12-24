@@ -90,11 +90,15 @@ export function getShieldConfig(event?: H3Event) {
   const envCbMaxIps = getEnvValue('CB_MAX_DISTINCT_IPS', dotEnv)
   const envCbMaxRatio = getEnvValue('CB_MAX_TRAFFIC_RATIO', dotEnv)
   const envCbWatchHours = getEnvValue('CB_WATCH_HOURS', dotEnv)
+  const envAiGreyZoneOnly = getEnvValue('AI_GREY_ZONE_ONLY', dotEnv)
+  const envAiCooldownMinutes = getEnvValue('AI_COOLDOWN_MINUTES', dotEnv)
 
   return {
     difyApiUrl: getEnvValue('DIFY_API_URL', dotEnv) || String(rc.difyApiUrl || ''),
     difyApiKey: getEnvValue('DIFY_API_KEY', dotEnv) || String(rc.difyApiKey || ''),
     difyMode: getEnvValue('DIFY_MODE', dotEnv) || String(rc.difyMode || 'workflow'),
+    aiGreyZoneOnly: parseBooleanFlag(envAiGreyZoneOnly, true),
+    aiCooldownMinutes: Math.max(5, Math.min(1440, Math.round(Number(envAiCooldownMinutes || 60) || 60))),
     adminAllowlistIps:
       getEnvValue('ADMIN_ALLOWLIST_IPS', dotEnv) || String(rc.adminAllowlistIps || '127.0.0.1,::1'),
     cronSecret:

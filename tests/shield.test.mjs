@@ -29,7 +29,7 @@ import {
   splitNvdDateWindows
 } from '../server/utils/cveCatalog.mjs'
 import { GeoCache, isNonPublicOrTestIp } from '../server/utils/geoLookup.mjs'
-import { analyzeWithDify } from '../server/utils/difyClient.mjs'
+import { analyzeWithDify, buildLocalSkippedAnalysis, decideAiInvocation } from '../server/utils/difyClient.mjs'
 import { generateDualDailyReports } from '../server/utils/reportBuilder.mjs'
 import {
   buildTimelineBuckets,
@@ -1255,4 +1255,53 @@ test('Same-IP Node 0 approvals merge automatically on enqueue and batch-resolve 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('Local-First AI Cost Guard skips Dify on clean traffic, clear Layer-1 bans, already-blocked IPs, and 60m cached IPs', () => {
+  // 1. Clean traffic -> skip Dify
+  const gClean = decideAiInvocation({ evaluation: { needsAiAnalysis: false, hybridAction: 'ALLOW' } })
+  assert.equal(gClean.shouldCallDify, false)
+  assert.equal(gClean.reason, 'skipped-clean-traffic')
+
+  // 2. Clear Layer-1 AUTO_TEMP_BLOCK (e.g. /.env, SQLi, 5D>=70) -> handle locally at $0, no Dify call
+  const gAuto = decideAiInvocation({
+    evaluation: { ip: '198.51.100.1', needsAiAnalysis: true, hybridAction: 'AUTO_TEMP_BLOCK', isTest: false, breachSuspected: false },
+    aiGreyZoneOnly: true
+  })
+  assert.equal(gAuto.shouldCallDify, false)
+  assert.equal(gAuto.reason, 'local-layer1-auto-blocked')
+
+  // 3. Already-blocked IP retrying -> skip Dify
+  const gBlocked = decideAiInvocation({
+    evaluation: { ip: '198.51.100.2', needsAiAnalysis: true, hybridAction: 'QUEUE_FOR_NODE0', isTest: false, breachSuspected: false },
+    isAlreadyBlocked: true
+  })
+  assert.equal(gBlocked.shouldCallDify, false)
+  assert.equal(gBlocked.reason, 'skipped-already-blocked')
+
+  // 4. Repeat grey-zone IP within 60m cooldown -> reuse cached Dify analysis at $0
+  const cached = { provider: 'dify-workflow', connected: true, aiSummaryZh: '先前 Dify 研判摘要' }
+  const gReuse = decideAiInvocation({
+    evaluation: { ip: '198.51.100.3', needsAiAnalysis: true, hybridAction: 'QUEUE_FOR_NODE0', isTest: false, breachSuspected: false },
+    cachedAiForIp: cached
+  })
+  assert.equal(gReuse.shouldCallDify, false)
+  assert.equal(gReuse.reason, 'dify-cached-reuse')
+  const reusedAnalysis = buildLocalSkippedAnalysis({ ip: '198.51.100.3', matchedRules: [] }, gReuse, true)
+  assert.equal(reusedAnalysis.provider, 'dify-cached-reuse')
+  assert.equal(reusedAnalysis.aiSummaryZh, '先前 Dify 研判摘要')
+
+  // 5. Brand-new uncertain grey-zone event -> invoke Dify AI!
+  const gGrey = decideAiInvocation({
+    evaluation: { ip: '198.51.100.4', needsAiAnalysis: true, hybridAction: 'QUEUE_FOR_NODE0', isTest: false, breachSuspected: false }
+  })
+  assert.equal(gGrey.shouldCallDify, true)
+  assert.equal(gGrey.reason, 'grey-zone-ai-triage')
+
+  // 6. Suspected active breach -> ALWAYS invoke Dify AI immediately even on AUTO_TEMP_BLOCK!
+  const gBreach = decideAiInvocation({
+    evaluation: { ip: '198.51.100.5', needsAiAnalysis: true, hybridAction: 'AUTO_TEMP_BLOCK', isTest: false, breachSuspected: true }
+  })
+  assert.equal(gBreach.shouldCallDify, true)
+  assert.equal(gBreach.reason, 'breach-emergency')
 })

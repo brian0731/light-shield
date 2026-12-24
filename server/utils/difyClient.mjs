@@ -4,6 +4,86 @@
  * Transparently falls back to deterministic local heuristic analysis when DIFY_API_KEY is unset.
  */
 
+/**
+ * Local-First AI Cost Guard:
+ * Only invoke paid Dify LLM when local Layer-1 rules & 5D engine genuinely cannot decide alone
+ * (grey-zone QUEUE_FOR_NODE0), or when a suspected breach occurs, or during manual [TEST] runs.
+ * Clear attacks (AUTO_TEMP_BLOCK), already-blocked IPs, and repeat probes from the same IP within
+ * cooldown window are handled locally at $0 token cost.
+ */
+export function decideAiInvocation({
+  evaluation,
+  isAlreadyBlocked = false,
+  cachedAiForIp = null,
+  aiGreyZoneOnly = true
+} = {}) {
+  if (!evaluation || !evaluation.needsAiAnalysis) {
+    return { shouldCallDify: false, reason: 'skipped-clean-traffic' }
+  }
+  if (evaluation.isTest) {
+    return { shouldCallDify: true, reason: 'test-simulation' }
+  }
+  if (evaluation.breachSuspected) {
+    return { shouldCallDify: true, reason: 'breach-emergency' }
+  }
+  if (isAlreadyBlocked) {
+    return { shouldCallDify: false, reason: 'skipped-already-blocked' }
+  }
+  if (aiGreyZoneOnly && evaluation.hybridAction === 'AUTO_TEMP_BLOCK') {
+    return { shouldCallDify: false, reason: 'local-layer1-auto-blocked' }
+  }
+  if (cachedAiForIp && cachedAiForIp.aiSummaryZh) {
+    return { shouldCallDify: false, reason: 'dify-cached-reuse', cached: cachedAiForIp }
+  }
+  return { shouldCallDify: true, reason: 'grey-zone-ai-triage' }
+}
+
+export function buildLocalSkippedAnalysis(evaluation, gate, difyConfigured = false) {
+  const fallback = buildLocalFallbackAnalysis(evaluation)
+  if (gate.reason === 'skipped-clean-traffic') {
+    return {
+      provider: 'skipped-clean-traffic',
+      connected: difyConfigured,
+      noteZh: '正常流量已於第 1 層直接放行，未消耗 AI Token。',
+      attackType: '一般流量',
+      aiSummaryZh: '未命中威脅特徵，無需 AI 介入。',
+      recommendedAction: 'ALLOW',
+      remediationZh: ''
+    }
+  }
+  if (gate.reason === 'skipped-already-blocked') {
+    return {
+      provider: 'skipped-already-blocked',
+      connected: difyConfigured,
+      noteZh: '此來源 IP 已在全站封鎖名單中，本機直接跳過 Dify AI 以節省 Token。',
+      ...fallback,
+      aiSummaryZh: `來源 ${evaluation.ip} 已在封鎖名單中（本次重複探測已被阻擋，省去重複 AI 呼叫）。${fallback.aiSummaryZh}`
+    }
+  }
+  if (gate.reason === 'local-layer1-auto-blocked') {
+    return {
+      provider: 'local-layer1-auto-blocked',
+      connected: difyConfigured,
+      noteZh: '第 1 層／5D 本地引擎已明確判定惡意並即時自動封鎖，免叫 Dify AI（零 Token 消耗）。',
+      ...fallback
+    }
+  }
+  if (gate.reason === 'dify-cached-reuse' && gate.cached) {
+    return {
+      ...gate.cached,
+      provider: 'dify-cached-reuse',
+      connected: difyConfigured,
+      noteZh: '同 IP 冷卻期內直接複用前次 Dify AI 研判結果（免重複呼叫省 Token）。'
+    }
+  }
+  return {
+    provider: 'local-fallback',
+    connected: difyConfigured,
+    noteZh: '本機規則引擎完成即時判定（零 Token 消耗）。',
+    ...fallback
+  }
+}
+
 export async function analyzeWithDify(evaluation, config = {}) {
   const apiUrl = String(config.difyApiUrl || '').replace(/\/+$/, '')
   const apiKey = String(config.difyApiKey || '').trim()

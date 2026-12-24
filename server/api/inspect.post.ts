@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { getGeoCache, getShieldStore } from '../utils/getStore'
 import { getShieldConfig } from '../utils/runtimeConfig'
-import { analyzeWithDify } from '../utils/difyClient.mjs'
+import { analyzeWithDify, buildLocalSkippedAnalysis, decideAiInvocation } from '../utils/difyClient.mjs'
 import {
   getIpOffenderHistory,
   listActiveDefenseIntel,
@@ -100,23 +100,57 @@ export default defineEventHandler(async (event) => {
     evaluation.reasonZh = manifold5d.summaryZh
   }
 
-  // Layer 2: Only invoke Dify AI when Layer 1 or DB CVE rule flags anomaly (saves tokens!)
-  const aiAnalysis = evaluation.needsAiAnalysis
+  // Layer 2 Local-First AI Cost Guard:
+  // Only call paid Dify AI for genuinely uncertain grey-zone events (QUEUE_FOR_NODE0),
+  // suspected breaches, or manual [TEST] runs; skip already-blocked IPs, clear Layer-1 auto-bans,
+  // and reuse recent Dify analysis for the same IP within aiCooldownMinutes (default 60m).
+  const currentState = store.pruneExpiredBlocks()
+  const isAlreadyBlocked = Boolean(!evaluation.isTest && currentState.tempBlocks?.[evaluation.ip])
+  const cooldownCutoffMs = Date.now() - Number(config.aiCooldownMinutes || 60) * 60_000
+
+  let cachedAiForIp: any = null
+  if (!evaluation.isTest && !isAlreadyBlocked) {
+    const existingPending = (currentState.approvals || []).find(
+      (a: any) =>
+        a &&
+        a.status === 'PENDING' &&
+        !a.isTest &&
+        String(a.ip || '').trim() === evaluation.ip &&
+        a.aiAnalysis &&
+        String(a.aiAnalysis.provider || '').startsWith('dify-')
+    )
+    if (existingPending?.aiAnalysis) {
+      cachedAiForIp = existingPending.aiAnalysis
+    } else {
+      for (let i = (currentState.events || []).length - 1; i >= 0; i--) {
+        const ev = currentState.events[i]
+        if (!ev || ev.isTest || ev.ip !== evaluation.ip) continue
+        const evTs = Date.parse(String(ev.timestamp || ''))
+        if (Number.isFinite(evTs) && evTs < cooldownCutoffMs) break
+        if (ev.aiAnalysis && String(ev.aiAnalysis.provider || '').startsWith('dify-') && ev.aiAnalysis.connected) {
+          cachedAiForIp = ev.aiAnalysis
+          break
+        }
+      }
+    }
+  }
+
+  const aiGate = decideAiInvocation({
+    evaluation,
+    isAlreadyBlocked,
+    cachedAiForIp,
+    aiGreyZoneOnly: config.aiGreyZoneOnly
+  })
+  const difyConfigured = Boolean(config.difyApiUrl && config.difyApiKey)
+
+  const aiAnalysis = aiGate.shouldCallDify
     ? await analyzeWithDify(evaluation, {
         difyApiUrl: config.difyApiUrl,
         difyApiKey: config.difyApiKey,
         difyMode: config.difyMode,
         activeCveContext: activeIntel
       })
-    : {
-        provider: 'skipped-clean-traffic',
-        connected: Boolean(config.difyApiUrl && config.difyApiKey),
-        noteZh: '正常流量已於第 1 層直接放行，未消耗 AI Token。',
-        attackType: '一般流量',
-        aiSummaryZh: '未命中威脅特徵，無需 AI 介入。',
-        recommendedAction: 'ALLOW',
-        remediationZh: ''
-      }
+    : buildLocalSkippedAnalysis(evaluation, aiGate, difyConfigured)
 
   const timestamp = new Date().toISOString()
   const eventId = `evt_${crypto.randomBytes(5).toString('hex')}`
@@ -287,7 +321,7 @@ export default defineEventHandler(async (event) => {
     if (autoVirtualPatch) {
       ;(record as any).autoVirtualPatch = autoVirtualPatch
     }
-  } else if (evaluation.hybridAction === 'QUEUE_FOR_NODE0') {
+  } else if (evaluation.hybridAction === 'QUEUE_FOR_NODE0' && !isAlreadyBlocked) {
     approvalItem = store.enqueueApproval({
       id: `apr_${crypto.randomBytes(5).toString('hex')}`,
       eventId,
