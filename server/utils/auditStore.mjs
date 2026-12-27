@@ -332,6 +332,11 @@ export class ShieldStore {
       if (approvalRecord.path) existing.path = approvalRecord.path
       if (approvalRecord.reasonZh) existing.reasonZh = approvalRecord.reasonZh
       if (approvalRecord.aiAnalysis) existing.aiAnalysis = approvalRecord.aiAnalysis
+      const next5d = Number(approvalRecord?.manifold5d?.totalScore ?? -1)
+      const prev5d = Number(existing?.manifold5d?.totalScore ?? -1)
+      if (approvalRecord?.manifold5d && next5d >= prev5d) {
+        existing.manifold5d = approvalRecord.manifold5d
+      }
       const paths = Array.isArray(existing.recentPaths)
         ? [...existing.recentPaths]
         : [`${existing.method || 'GET'} ${existing.path || '/'}`.trim()]

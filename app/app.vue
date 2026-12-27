@@ -906,6 +906,30 @@ async function disablePatch(ruleKey: string) {
   }
 }
 
+async function deletePatch(ruleKey: string, cveLabel = '') {
+  const label = cveLabel || ruleKey
+  if (
+    typeof window !== 'undefined' &&
+    !window.confirm(`確定要永久刪除虛擬補丁「${label}」嗎？刪除後會同步從所有 Nginx 分檔移除並清除熔斷警示。`)
+  ) {
+    return
+  }
+  patchBusy.value = true
+  message.value = ''
+  errorMessage.value = ''
+  try {
+    const res: any = await $fetch(`/api/patches/${encodeURIComponent(ruleKey)}`, {
+      method: 'DELETE'
+    })
+    message.value = `已永久刪除問題虛擬補丁 ${res.deleted?.cveId || label}，並同步更新全部 Nginx 分檔（目前生效 ${res.nginxSync?.activeCount ?? 0} 條）。`
+    await Promise.all([refreshPatches(), refreshAll()])
+  } catch (err: any) {
+    errorMessage.value = err?.data?.statusMessage || err?.message || '刪除虛擬補丁失敗'
+  } finally {
+    patchBusy.value = false
+  }
+}
+
 async function rollbackAllPatches() {
   patchBusy.value = true
   message.value = ''
@@ -1576,7 +1600,8 @@ const groupedPendingApprovals = computed(() => {
       map.set(key, {
         ...a,
         totalCount: itemCount,
-        allPaths: [...paths]
+        allPaths: [...paths],
+        manifold5d: a.manifold5d || null
       })
     } else {
       const grp = map.get(key)
@@ -1585,6 +1610,11 @@ const groupedPendingApprovals = computed(() => {
       const prevSev = String(grp.severity || 'LOW').toUpperCase()
       if ((sevRank[nextSev] || 0) > (sevRank[prevSev] || 0)) {
         grp.severity = nextSev
+      }
+      const next5d = Number(a?.manifold5d?.totalScore ?? -1)
+      const prev5d = Number(grp?.manifold5d?.totalScore ?? -1)
+      if (a?.manifold5d && next5d >= prev5d) {
+        grp.manifold5d = a.manifold5d
       }
       for (const p of paths) {
         if (p && !grp.allPaths.includes(p)) grp.allPaths.push(p)
@@ -3129,13 +3159,25 @@ onUnmounted(() => {
             <span class="mono">{{ (overview.virtualPatches.trippedRules || []).map((r: any) => r.cveId).join(', ') }}</span>
             ），已自動降級為 <code>TRIPPED</code> 並從所有 Nginx 入口即時移除，確保正常訪客不受誤殺。
           </div>
-          <button
-            class="btn-outline nowrap-btn"
-            style="border-color: rgba(255, 196, 81, 0.65); color: #ffe39b;"
-            @click="activeView = 'patches'; refreshPatches()"
-          >
-            前往檢視已熔斷規則 →
-          </button>
+          <div class="row-actions" style="flex-shrink: 0; flex-wrap: wrap;">
+            <button
+              v-for="tr in (overview.virtualPatches.trippedRules || []).slice(0, 3)"
+              :key="tr.ruleKey"
+              class="btn-danger nowrap-btn"
+              style="padding: 5px 10px; font-size: 0.78rem;"
+              :disabled="patchBusy"
+              @click="deletePatch(tr.ruleKey, tr.cveId)"
+            >
+              🗑️ 刪除問題補丁 ({{ tr.cveId }})
+            </button>
+            <button
+              class="btn-outline nowrap-btn"
+              style="border-color: rgba(255, 196, 81, 0.65); color: #ffe39b;"
+              @click="activeView = 'patches'; refreshPatches()"
+            >
+              前往檢視已熔斷規則 →
+            </button>
+          </div>
         </div>
       </div>
 
@@ -4350,6 +4392,20 @@ onUnmounted(() => {
                 <div class="row-between">
                   <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                     <code class="mono">{{ item.ip }} · {{ item.method }} {{ item.path }}</code>
+                    <span
+                      v-if="item.manifold5d && typeof item.manifold5d.totalScore === 'number'"
+                      class="mini-tag mono"
+                      :class="
+                        item.manifold5d.totalScore >= 70
+                          ? 'tag-red'
+                          : item.manifold5d.totalScore >= 40
+                            ? 'tag-amber'
+                            : 'tag-green'
+                      "
+                      :title="item.manifold5d.summaryZh || 'Phase 2 五軸行為評分'"
+                    >
+                      5D {{ item.manifold5d.totalScore }}/100
+                    </span>
                     <span class="mini-tag" :class="getAiEngineMeta(item.aiAnalysis).tagClass">
                       {{ getAiEngineMeta(item.aiAnalysis).badge }}
                     </span>
@@ -4359,6 +4415,13 @@ onUnmounted(() => {
                   </div>
                   <span class="mini-tag tag-amber">{{ item.severity }}</span>
                 </div>
+                <p
+                  v-if="item.manifold5d && item.manifold5d.dimensions"
+                  class="muted small mono"
+                  style="margin: 4px 0 2px; font-size: 0.74rem;"
+                >
+                  5D 拆解：D1 語法熵 {{ item.manifold5d.dimensions.d1?.score ?? 0 }}/20 · D2 錯誤拓樸 {{ item.manifold5d.dimensions.d2?.score ?? 0 }}/20 · D3 節奏 {{ item.manifold5d.dimensions.d3?.score ?? 0 }}/20 · D4 跨生態系 {{ item.manifold5d.dimensions.d4?.score ?? 0 }}/20 · D5 累犯 {{ item.manifold5d.dimensions.d5?.score ?? 0 }}/20
+                </p>
                 <p v-if="item.allPaths && item.allPaths.length > 1" class="muted small" style="margin: 4px 0 2px;">
                   涉及路徑：{{ item.allPaths.slice(0, 4).join(' · ') }}{{ item.allPaths.length > 4 ? ` 等 ${item.allPaths.length} 條` : '' }}
                 </p>
@@ -4598,6 +4661,36 @@ onUnmounted(() => {
                 <strong style="color: #ffe39b;">自動熔斷審計依據：</strong>{{ cbTestResult.tripReasonZh }}
               </div>
             </div>
+
+            <!-- Live Tripped Problem Patches Quick-Delete Area -->
+            <div
+              v-if="(patchData?.items || []).some((p: any) => p.status === 'TRIPPED')"
+              class="cb-result-card"
+              style="margin-top: 12px; border-color: rgba(255, 93, 58, 0.45);"
+            >
+              <div class="kicker-ember">⚡ 已觸發誤殺熔斷之問題補丁（可一鍵永久刪除）</div>
+              <div
+                v-for="tp in (patchData?.items || []).filter((p: any) => p.status === 'TRIPPED')"
+                :key="tp.ruleKey"
+                class="row-between"
+                style="margin-top: 8px; gap: 10px; flex-wrap: wrap;"
+              >
+                <div class="small">
+                  <strong class="mono" style="color: #ffb4a2;">{{ tp.cveId }}</strong>
+                  <span class="muted"> · {{ tp.title }}</span>
+                </div>
+                <div class="row-actions">
+                  <button
+                    class="btn-danger nowrap-btn"
+                    style="padding: 5px 12px; font-size: 0.78rem;"
+                    :disabled="patchBusy"
+                    @click="deletePatch(tp.ruleKey, tp.cveId)"
+                  >
+                    🗑️ 刪除問題補丁
+                  </button>
+                </div>
+              </div>
+            </div>
           </section>
 
           <!-- Virtual Patch Rules List + Nginx File Preview -->
@@ -4655,7 +4748,7 @@ onUnmounted(() => {
                     <div><strong>Self：</strong>{{ p.triTransparent.self }}</div>
                     <div><strong>Partner：</strong>{{ p.triTransparent.partner }}</div>
                   </div>
-                  <div class="row-actions" style="margin-top: 10px;">
+                  <div class="row-actions" style="margin-top: 10px; flex-wrap: wrap;">
                     <button
                       v-if="p.status !== 'ACTIVE'"
                       class="btn-ember nowrap-btn"
@@ -4671,6 +4764,13 @@ onUnmounted(() => {
                       @click="disablePatch(p.ruleKey)"
                     >
                       ⏸ 停用並回滾
+                    </button>
+                    <button
+                      :class="p.status === 'TRIPPED' ? 'btn-danger nowrap-btn' : 'btn-outline nowrap-btn'"
+                      :disabled="patchBusy"
+                      @click="deletePatch(p.ruleKey, p.cveId)"
+                    >
+                      {{ p.status === 'TRIPPED' ? '🗑️ 刪除此熔斷問題補丁' : '🗑️ 刪除補丁' }}
                     </button>
                   </div>
                 </div>

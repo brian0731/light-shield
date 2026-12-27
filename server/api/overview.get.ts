@@ -588,7 +588,29 @@ export default defineEventHandler(async (event) => {
     auditIntegrity,
     tempBlocks: enrichedTempBlocks,
     blockHistory: (state.blockHistory || []).slice().reverse().slice(0, 20),
-    approvals: state.approvals.slice().reverse(),
+    approvals: (() => {
+      const evById = new Map<string, any>()
+      const best5dByIp = new Map<string, any>()
+      for (const ev of events) {
+        if (ev?.id) evById.set(String(ev.id), ev)
+        if (ev?.ip && ev?.manifold5d && typeof ev.manifold5d.totalScore === 'number') {
+          const ipKey = String(ev.ip).trim()
+          const cur = best5dByIp.get(ipKey)
+          if (!cur || Number(ev.manifold5d.totalScore) >= Number(cur.totalScore || 0)) {
+            best5dByIp.set(ipKey, ev.manifold5d)
+          }
+        }
+      }
+      return state.approvals
+        .slice()
+        .reverse()
+        .map((apr: any) => {
+          if (apr?.manifold5d && typeof apr.manifold5d.totalScore === 'number') return apr
+          const exactEv = apr?.eventId ? evById.get(String(apr.eventId)) : null
+          const fallback5d = exactEv?.manifold5d || best5dByIp.get(String(apr?.ip || '').trim()) || null
+          return fallback5d ? { ...apr, manifold5d: fallback5d } : apr
+        })
+    })(),
     recentEvents: events.slice(-25).reverse(),
     recentAudit,
     reportDates,

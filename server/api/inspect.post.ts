@@ -335,6 +335,7 @@ export default defineEventHandler(async (event) => {
       severity: evaluation.severity,
       reasonZh: `${testPrefix}${evaluation.reasonZh}`,
       triTransparent: evaluation.triTransparent,
+      manifold5d,
       aiAnalysis
     })
     auditEntry = store.appendAudit({

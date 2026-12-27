@@ -873,6 +873,38 @@ export async function setVirtualPatchStatus(
   return { item: hydratePatchRow(updated), nginxSync }
 }
 
+export async function deleteVirtualPatchRule(ruleKey: string) {
+  const cleanKey = String(ruleKey || '').trim()
+  if (!cleanKey) return null
+
+  const prisma = await getPrismaClient()
+  let deleted: any = null
+
+  if (prisma) {
+    try {
+      deleted = await prisma.virtualPatchRule.delete({
+        where: { ruleKey: cleanKey }
+      })
+    } catch {
+      // fall through to local fallback
+    }
+  }
+
+  const local = readLocalVirtualPatches()
+  const idx = local.findIndex((r) => r.ruleKey === cleanKey)
+  if (idx >= 0) {
+    if (!deleted) deleted = local[idx]
+    local.splice(idx, 1)
+    writeLocalVirtualPatches(local)
+  }
+
+  if (!deleted) return null
+
+  const all = await listVirtualPatches()
+  const nginxSync = syncNginxVirtualPatchesFile(all)
+  return { item: hydratePatchRow(deleted), nginxSync }
+}
+
 export async function rollbackAllVirtualPatches() {
   const prisma = await getPrismaClient()
   if (prisma) {
