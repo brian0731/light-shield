@@ -61,7 +61,7 @@
 ### 3. AI 虛擬補丁護盾 × 熱力學誤殺熔斷安全閥（Phase 1 & Phase 3）
 - 內建一鍵產生 **7 大高危虛擬補丁草案**（含 Node.js `CVE-2025-29927`、PHP-CGI `CVE-2024-4577`、ThinkPHP、Laravel Ignition、PHPUnit、MySQL 檔案注入、雲端 Metadata / `.env`），亦可針對任一 CVE 一鍵由 AI 產生專屬補丁。
 - **即時 403 / 200 乾跑驗證器**：上線前後一鍵測試惡意載荷是否第 1 毫秒回 `403`、正常訪客是否維持 `200 OK`。
-- **熱力學誤殺熔斷開關**：內建「模擬過寬規則連攔 30 IP」一鍵驗收按鈕，觸發即秒級降級為 `TRIPPED`、撤出所有 Nginx 分檔並寫入 SHA-256 審計鏈。
+- **熱力學誤殺熔斷開關 ＋ 一鍵刪除問題補丁**：內建「模擬過寬規則連攔 30 IP」一鍵驗收按鈕，觸發即秒級降級為 `TRIPPED`、撤出所有 Nginx 分檔並寫入 SHA-256 審計鏈；頂部熔斷警示條、熔斷面板與每條補丁卡片皆提供 **`🗑️ 刪除問題補丁`**（不影響 2,181 筆 NVD 漏洞情報庫）。
 
 ![AI 虛擬補丁護盾與熱力學誤殺熔斷安全閥](docs/images/ui-virtual-patches.png)
 
@@ -79,7 +79,7 @@
 
 ### 6. 全站精準封鎖名單、0 號節點 AI 簽核佇列與每日雙報告
 - **多時長手動精準封鎖**：支援 `1H / 6H / 24H / 7D / ♾️ 永久封鎖`、一鍵解封與**解封後一鍵再封鎖**。
-- **0 號節點 AI 簽核佇列（同 IP 自動合併 · 只簽 1 次全結案）**：同一來源 IP 的多筆待簽核自動合併為 1 張卡片（顯示合併次數與涉及路徑），按下核准或忽略誤報 **點 1 次即批次結案該 IP 全部待簽核**，並附上 Dify AI 白話根因與修補處方。
+- **0 號節點 AI 簽核佇列（同 IP 自動合併 ＋ 5D 五軸分數拆解）**：同一來源 IP 的多筆待簽核自動合併為 1 張卡片（顯示合併次數、紅／黃／綠 `5D XX/100` 評分、D1–D5 五軸分數與涉及路徑），按下核准或忽略誤報 **點 1 次即批次結案該 IP 全部待簽核**，並附上 Dify AI 白話根因與修補處方。
 - **本地優先 AI 防燒錢引擎 ＋ 介面透明分流顯示（可安心每 1 分鐘掃描）**：本地硬規則與 5D 引擎先行處理明確攻擊與已封鎖 IP（\$0 Token），同 IP 60 分鐘內複用前次 AI 研判快取，只對全新灰區或疑似成功入侵呼叫 Dify AI（節省 ~90%+ 費用）；Nuxt.js 控制台同步於 KPI、實時追蹤、詳情面板與簽核佇列清楚標示 **`🤖 AI 介入`**、**`⚡ 本機處理 $0`**、**`♻️ AI 快取 $0`**、即時 **`省 AI XX%`** 比率與一鍵分流篩選（全部 / AI / 本機）。
 - **每日 00:01 自動雙報告 ＋ SHA-256 防竄改審計鏈**：自動按日期歸檔 `defense-YYYY-MM-DD.md` 與 `light-protocol-YYYY-MM-DD.md`，嚴格區分 `PROD` 真實流量與 `[TEST]` 演練。
 
@@ -323,10 +323,14 @@ curl -skI --resolve your-domain.com:443:127.0.0.1 \
 
 ### 步驟 6：設定 Dify AI 與 CDN 邊緣雙向聯防
 
-1. **串接 Dify AI**：
-   - **Dify System Prompt 快速複製檔**：[`dify-prompt.md`](dify-prompt.md)（Ka-ra 工作風格《光之協定》AI 威脅分析鏡子核心提示詞）
-   - Chatflow 完整節點手冊（含雙模式虛擬補丁 JSON 與 `<untrusted_request_data>` 抗提示注入設計）：[`deploy/dify-chatflow-prompt.md`](deploy/dify-chatflow-prompt.md)
-   - Workflow 完整節點手冊：[`deploy/dify-workflow-prompt.md`](deploy/dify-workflow-prompt.md)
+1. **串接 Dify AI（推薦直接匯入現成 Workflow DSL 載入檔，30 秒完成！）**：
+   - 🚀 **一鍵匯入 Dify Workflow 載入檔（推薦）**：[**`deploy/light-shield-dify-workflow.yml`**](deploy/light-shield-dify-workflow.yml)
+     1. 下載上方 `.yml` 檔案 → 開啟你的 Dify 後台 → **工作室（Studio）→ 匯入 DSL 檔案（Import DSL file）**。
+     2. 匯入後已自動配置好全部 7 個開始變數（含 `paragraph` 防 48 字截斷）、雙模式 A/B System Prompt、`<untrusted_request_data>` User Prompt 與 `summary` 輸出節點。
+     3. 在中間的 `LLM` 節點確認或切換成你的模型（預設 `deepseek-chat`，可改任一已設定模型）→ 按右上角 **「發布（Publish）」** → 左側 **「存取 API」** 複製 `API Key` 填入 `light-shield/.env`（`DIFY_MODE=workflow`）即可！
+   - **Dify System Prompt 快速複製檔**：[`dify-prompt.md`](dify-prompt.md)（Ka-ra 工作風格《光之協定》雙模式核心提示詞）
+   - Chatflow 手動建置手冊：[`deploy/dify-chatflow-prompt.md`](deploy/dify-chatflow-prompt.md)
+   - Workflow 手動建置手冊：[`deploy/dify-workflow-prompt.md`](deploy/dify-workflow-prompt.md)
    - 連線測試指令（自動遮蔽金鑰）：`node tests/test-dify-live.mjs`
    - **Dify Workflow（`DIFY_MODE=workflow`）4 步實戰配置要點**：
      1. **開始節點（Start）** 建立 7 個選填變數：`ip`、`method`、`rate_count`（短文字），以及 **`path`、`user_agent`、`payload`、`matched_rules`（⚠️ 務必設為「段落 Paragraph」，避免 Dify 短文字預設 48 字元上限報 HTTP 400！）**。
@@ -389,9 +393,16 @@ curl -skI --resolve your-domain.com:443:127.0.0.1 \
 
    </details>
 2. **接通騰訊雲 EdgeOne（免費／個人版免升級）或 Cloudflare WAF**：
-   - 登入 Light Shield 控制台 → 左側點選 **`🌐 CDN 邊緣防護`**。
-   - **騰訊雲 EdgeOne**：保持預設「`免費／基礎版：自定義規則模式`」、選擇對應 API 端點（國際版 `teo.intl.tencentcloudapi.com` 或中國站）、填入 **站點 Zone ID（格式 `zone-xxxxxxxx`，注意勿填成 `edgeone-...` 套餐 ID！）** 與 CAM `SecretId` / `SecretKey`，按 **儲存設定 → 測試 EdgeOne 連線 → 一鍵同步全部現有封鎖至邊緣** 即完成！
-   - **Cloudflare**：填入 32 位 Zone ID 與具 `Zone → Firewall Services → Edit` 權限的 API Token 並測試連線即可。
+   - **騰訊雲 Tencent Cloud CAM 權限與 API 金鑰設定步驟（必看）**：
+     1. 登入騰訊雲主控台 → **Access Management（CAM 存取管理）→ Users（使用者清單）→ Create User（建立子帳號）**（建議建立專用子帳號，勿直接使用主帳號根金鑰，存取方式勾選 **Programmatic Access 程式化存取**）。
+     2. 點進該子帳號 → 切換至 **Permissions（權限）→ Permission Policy → Authorize（授權）**，搜尋並勾選加入官方策略：**`QcloudTEOFullAccess`**（授予 EdgeOne / TEO 讀寫權限，如下圖所示）：
+
+        ![騰訊雲 CAM QcloudTEOFullAccess 權限設定](docs/images/tencentcloud-cam-teo-permission.png)
+
+     3. 切換到同一子帳號的 **API Key（API 金鑰）** 分頁 → 點 **Create Key** 取得 **`SecretId`** 與 **`SecretKey`**（請妥善保存，僅顯示一次）。
+     4. 前往騰訊雲 **EdgeOne → Site List / Site Overview** 複製你的 **站點 Zone ID（格式必為 `zone-xxxxxxxx`，切勿填成 `edgeone-xxxxxxxx` 套餐 Plan ID！）**。
+     5. 登入 Light Shield 控制台 → 左側點選 **`🌐 CDN 邊緣防護`** → 保持預設「`免費／基礎版：自定義規則模式`」、選擇對應 API 端點（國際版 `teo.intl.tencentcloudapi.com` 或中國站）、填入 `Zone ID`、`SecretId`、`SecretKey` → 按 **儲存設定 → 測試 EdgeOne 連線 → 一鍵同步全部現有封鎖至邊緣** 即完成！
+   - **Cloudflare WAF**：填入 32 位 Zone ID 與具 `Zone → Firewall Services → Edit` 權限的 API Token 並測試連線即可。
 
 ---
 
@@ -447,6 +458,7 @@ bash /www/wwwroot/node/light-shield/deploy/aapanel-diagnose.sh
 ## 七、相關文件與授權
 
 - 🎬 **官方宣傳片**：[https://youtu.be/TV4GiTP1v_w](https://youtu.be/TV4GiTP1v_w)
+- 🚀 **Dify Workflow 一鍵匯入檔（DSL）**：[`deploy/light-shield-dify-workflow.yml`](deploy/light-shield-dify-workflow.yml)
 - 🤖 **Dify AI 核心系統提示詞**：[`dify-prompt.md`](dify-prompt.md)
 - 📄 **系統實機介紹手冊（PDF）**：[`docs/AI-Light-Shield-System-Introduction.pdf`](docs/AI-Light-Shield-System-Introduction.pdf)
 - 📘 **技術藍圖與 5 階段驗收紀錄**：[`docs/HIGH-DIMENSIONAL-DEFENSE-BLUEPRINT.md`](docs/HIGH-DIMENSIONAL-DEFENSE-BLUEPRINT.md)

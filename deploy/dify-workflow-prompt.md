@@ -1,6 +1,8 @@
 # Dify Workflow 串接設定指引（Light Shield 第 2 層 AI 研判大腦）
 
-在你的 Dify 後台建立一個 **Workflow（工作流）** 應用，即可與 Light Shield 無縫對接：
+> 🚀 **30 秒免手動設定（推薦）**：直接下載 [**`deploy/light-shield-dify-workflow.yml`**](light-shield-dify-workflow.yml)，在 Dify 後台點 **工作室（Studio）→ 匯入 DSL 檔案**，即自動建好全部 7 個輸入變數、雙模式 System/User Prompt 與 `summary` 輸出節點！匯入後選好模型、按「發布」並複製 API Key 填入 `.env` 即可使用。
+
+若想手動建立，請依以下步驟在 Dify 後台建立一個 **Workflow（工作流）** 應用：
 
 ## 1. 開始節點（Start）輸入變數（共 7 個，建議全設「選填」）
 
